@@ -43,6 +43,37 @@ Endpoints once running:
 - Readiness: `http://127.0.0.1:8000/ready`
 - OpenAPI docs: `http://127.0.0.1:8000/docs`
 
+## Administrator Provisioning CLI
+
+AgentGuard exposes **no** public agent-registration endpoint. Provision agents and API keys using the local CLI:
+
+```powershell
+# Show available commands and options
+uv run python -m app.cli --help
+
+# Create an agent and issue its initial API key
+# Valid environments: development, staging, production
+uv run python -m app.cli create-agent --name research-agent --environment development
+
+# Issue an additional key for an existing active agent
+uv run python -m app.cli issue-key --agent-id <AGENT_UUID> --key-name rotation-key --expires-days 90
+
+# Immediately revoke an existing API key
+uv run python -m app.cli revoke-key --key-id <KEY_UUID>
+```
+
+> **One-time key warning:** Plaintext API keys are printed **once** immediately after database commit and are never persisted or recoverable. Copy and store the key securely right away.
+
+Example authenticated call against the Gateway (replace `<YOUR_API_KEY>` with your locally provisioned key):
+
+```powershell
+$headers = @{
+    "Authorization"   = "Bearer <YOUR_API_KEY>"
+    "Idempotency-Key" = "example-idem-001"
+}
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/agents/me -Headers $headers
+```
+
 ## Quality Checks
 
 ```powershell
