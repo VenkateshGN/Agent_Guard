@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     # Redis (provisioned for later caching, rate limiting, and coordination)
     redis_url: str = "redis://localhost:6379/0"
 
+    # Gateway security & payload bounds (required pepper; no secret hardcoded in source)
+    api_key_pepper: SecretStr
+    action_payload_max_bytes: int = Field(default=65_536, ge=1_024, le=1_048_576)
+    action_context_max_bytes: int = Field(default=16_384, ge=512, le=262_144)
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: SecretStr) -> SecretStr:
@@ -52,6 +57,15 @@ class Settings(BaseSettings):
                 "DATABASE_URL must use a PostgreSQL scheme "
                 "('postgresql+psycopg://' or 'postgresql://')."
             )
+        return value
+
+    @field_validator("api_key_pepper")
+    @classmethod
+    def validate_api_key_pepper(cls, value: SecretStr) -> SecretStr:
+        """Require a strong server-side pepper (>= 32 chars) for HMAC API key hashing."""
+        raw = value.get_secret_value()
+        if not raw.strip() or len(raw) < 32:
+            raise ValueError("API_KEY_PEPPER must be at least 32 characters long.")
         return value
 
     @field_validator("log_level", mode="before")
