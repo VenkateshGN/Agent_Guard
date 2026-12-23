@@ -68,6 +68,14 @@ class IdempotencyConflictError(AgentGuardError):
     default_message = "Idempotency-Key was already used with a different action request payload."
 
 
+class ConflictError(AgentGuardError):
+    """Raised when an operation conflicts with the current lifecycle state of a resource."""
+
+    status_code = 409
+    default_code = "CONFLICT"
+    default_message = "The request conflicts with the current resource state."
+
+
 class PayloadTooLargeError(AgentGuardError):
     """Raised when a JSON payload or context exceeds configured serialized byte limits."""
 

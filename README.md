@@ -6,19 +6,19 @@
 
 AgentGuard evaluates AI agent actions before execution, verifies actual outcomes after execution, diagnoses failures, and determines safe recovery strategies.
 
-## Current Milestone: Week 1 — Step 1A (Repository & Runtime Foundation)
+## Current Milestone: Week 3 — Complete (Safety, Policy, Risk, Evaluation & Human Approval)
 
-Included in Step 1A:
-- Modular monolith repository layout with `app/core/` and `app/db/`.
-- Python `3.12` environment managed by `uv`.
-- Pydantic Settings configuration (`.env.example` committed, `.env` gitignored).
-- Structured logging (`development` readable / `staging` & `production` JSON).
-- Synchronous SQLAlchemy 2.0 base, naming conventions, UUID/UTC mixins, and session management using `psycopg[binary]`.
-- `app/db/models/__init__.py` as the Alembic model re-export entry point (ORM models start in Step 1B).
-- Alembic wired to `app.core.config.get_settings().database_url`.
-- Docker Compose configuration for PostgreSQL 16 and Redis 7 with health checks.
-- FastAPI app with `/health` (liveness, DB-independent) and `/ready` (readiness, `SELECT 1`).
-- Initial unit tests (`pytest`) and lint/format config (`ruff`).
+Completed milestones:
+- **Week 1 (committed `cec079a`):** Repository/runtime foundation, Python `3.12` + `uv`, Pydantic Settings, synchronous SQLAlchemy 2.0, PostgreSQL 16 + Redis 7 Docker Compose, `/health` & `/ready`, 11 core ORM models, Alembic migrations `0001`–`0003` (head `ff0546ee56fe`).
+- **Week 2 (committed `0c25df3`, `10b34c6`):** Security foundation (peppered HMAC-SHA256 API keys), Agent Integration Gateway (`/api/v1/agents/me`, `/api/v1/actions`), append-only `AuditRepository`, security hardening, and administrator provisioning CLI (`app/cli.py`).
+- **Week 3 (Steps 3A–3F, verified live — see [docs/week3-architecture.md](docs/week3-architecture.md)):**
+  - **Action Safety Engine (`app/modules/safety/`):** Universal structural safety validation, token-normalized secret/credential detection, and `ActionTypeSpec` registry.
+  - **Policy Evaluation Engine (`app/modules/policy/`):** Strict `PolicyRulesSchema`, default-deny, deny-overrides (`DENY > REQUIRE_APPROVAL > ALLOW`), paired approval timeout/reason, deterministic JSONB snapshots.
+  - **Risk Assessment Engine (`app/modules/risk/`):** Six-factor deterministic 0–100 scorer with configurable thresholds, weights (sum = 100), and `USD` financial bands.
+  - **Evaluation Orchestrator (`app/modules/evaluation/`):** Atomic `Safety -> Policy -> Risk` evaluation with `SELECT ... FOR UPDATE`, idempotent replay, and agent-scoped endpoints (`/api/v1/actions/{action_id}/evaluate`, `/evaluation`, `/risk-assessments`).
+  - **Human Approval Manager (`app/modules/approvals/`):** Isolated reviewer auth (`X-Reviewer-Key` + `X-Reviewer-ID`, optional `REVIEWER_API_KEY` failing closed with `503`), pending approval listing, atomic approve/reject decisions, opportunistic expiry, and explicit batch expiry sweep (`/api/v1/approvals/{pending,expire,{approval_id}/approve,{approval_id}/reject}`).
+
+> **MVP Scope Note:** Week 3 performs **no** external business execution and creates **no** `Execution` or `ExecutionAttempt` records. Shared `REVIEWER_API_KEY` authentication is an MVP control; see [docs/week3-architecture.md](docs/week3-architecture.md) for limitations and the OIDC/JWT upgrade path.
 
 ## Local Setup (Windows PowerShell)
 
@@ -92,9 +92,9 @@ uv run alembic current
 
 ## Roadmap
 
-- **Week 1:** Foundation (Step 1A), Identity & Policy ORM models (Step 1B), Action/Execution/Recovery/Audit ORM models (Step 1C)
-- **Week 2:** Agent Integration Gateway, REST API, authentication, Python SDK
-- **Week 3:** Action validation, security, policies, permissions, risk assessment
-- **Week 4:** Execution controller, state management, outcome verification, idempotency
-- **Week 5:** Failure diagnosis, reconciliation, intelligent recovery
-- **Week 6:** React + TypeScript dashboard, full integration, testing, Docker deployment
+- **Week 1 (Completed):** Foundation, 11 core ORM models, Alembic migrations `0001`–`0003`, database hardening.
+- **Week 2 (Completed):** Security foundation, Agent Integration Gateway REST API, security hardening, provisioning CLI.
+- **Week 3 (Completed — pending commit):** Action Safety Engine, Policy Evaluation Engine, Risk Assessment Engine, Evaluation Orchestrator, Human Approval Manager, live PostgreSQL concurrency & security verification.
+- **Week 4 (Planned):** Execution controller, state management, outcome verification, execution idempotency.
+- **Week 5 (Planned):** Failure diagnosis, reconciliation, intelligent recovery.
+- **Week 6 (Planned):** Python SDK / agent integrations, React + TypeScript dashboard, full integration & Docker deployment.

@@ -13,6 +13,8 @@ from app.core.config import get_settings
 from app.core.exceptions import AgentGuardError, InternalServerError
 from app.core.logging import configure_logging, get_logger
 from app.db.session import check_database_connection, dispose_engine
+from app.modules.approvals.router import router as approvals_router
+from app.modules.evaluation.router import router as evaluation_router
 from app.modules.gateway.router import router as gateway_router
 
 logger = get_logger(__name__)
@@ -151,6 +153,8 @@ def create_app() -> FastAPI:
 
     _register_exception_handlers(application)
     application.include_router(gateway_router)
+    application.include_router(evaluation_router)
+    application.include_router(approvals_router)
 
     @application.get("/health", tags=["Health"])
     def health_check() -> dict[str, str]:
