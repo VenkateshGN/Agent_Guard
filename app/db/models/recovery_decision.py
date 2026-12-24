@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index, String, Text, Uuid, text
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    Uuid,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -32,6 +43,16 @@ class RecoveryDecision(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         enum_check_constraint("recovery_action", RecoveryAction),
         enum_check_constraint("status", RecoveryDecisionStatus),
+        CheckConstraint(
+            "decided_at IS NULL OR decided_at >= created_at",
+            name="decided_after_created",
+        ),
+        Index(
+            "uq_recovery_decisions_one_active_per_execution",
+            "execution_id",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'APPROVED')"),
+        ),
         Index("ix_recovery_decisions_execution_created", "execution_id", "created_at"),
     )
 
@@ -62,6 +83,8 @@ class RecoveryDecision(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         server_default=text(f"'{RecoveryDecisionStatus.PENDING.value}'"),
         index=True,
     )
+    decided_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     execution: Mapped[Execution] = relationship(
         back_populates="recovery_decisions",

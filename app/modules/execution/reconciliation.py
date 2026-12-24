@@ -18,7 +18,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.enums import ActionState, AuditActorType, ExecutionState
+from app.core.enums import (
+    ActionState,
+    AuditActorType,
+    ExecutionState,
+    RecoveryAction,
+    RecoveryDecisionStatus,
+)
 from app.core.exceptions import (
     ConflictError,
     InternalServerError,
@@ -75,6 +81,108 @@ class ReconciliationService:
     def _get_settings(self) -> Settings:
         return self._settings if self._settings is not None else get_settings()
 
+    def _finalize_linked_retry_decision_locked(
+        self,
+        session: Session,
+        *,
+        action,
+        execution,
+        done_at: datetime,
+        outcome: ReconciliationOutcome,
+        escalated: bool = False,
+        escalation_reason: str | None = None,
+    ) -> None:
+        """Close out a linked APPROVED RETRY RecoveryDecision atomically (canonical lock order).
+
+        Caller MUST already hold row locks on ``ActionRequest`` and ``Execution``.
+        Lock order preserved: ActionRequest -> Execution -> ExecutionAttempt -> RecoveryDecision.
+        - SUCCEEDED / FAILED: mark linked APPROVED RETRY decision EXECUTED.
+        - ESCALATED: cancel linked APPROVED RETRY decision with audited reason.
+        - ABSENT / INDETERMINATE: keep APPROVED unchanged (do not fabricate terminal states).
+        """
+        if not escalated and outcome not in (
+            ReconciliationOutcome.SUCCEEDED,
+            ReconciliationOutcome.FAILED,
+        ):
+            return
+
+        attempts = self._repo.lock_attempts_for_update(session, execution_id=execution.id)
+        if not attempts:
+            return
+        latest_attempt = attempts[-1]
+        raw_metadata = latest_attempt.request_metadata
+        if not isinstance(raw_metadata, dict):
+            return
+        raw_decision_id = raw_metadata.get("recovery_decision_id")
+        if not isinstance(raw_decision_id, str) or not raw_decision_id:
+            return
+        try:
+            linked_decision_id = UUID(raw_decision_id)
+        except ValueError:
+            return
+
+        decision = self._repo.lock_recovery_decision_for_update(
+            session,
+            decision_id=linked_decision_id,
+            execution_id=execution.id,
+        )
+        if decision is None:
+            return
+        # Only finalize APPROVED RETRY decisions linked to the latest recovery attempt.
+        if (
+            decision.status != RecoveryDecisionStatus.APPROVED.value
+            or decision.recovery_action != RecoveryAction.RETRY.value
+        ):
+            return
+
+        ts = max(done_at, decision.created_at)
+        previous_status = decision.status
+        if escalated:
+            reason_code = escalation_reason or "RECONCILIATION_ESCALATED"
+            decision.status = RecoveryDecisionStatus.CANCELLED.value
+            decision.decided_by = _RECONCILE_ACTOR_ID
+            decision.decided_at = ts
+            decision.updated_at = ts
+            event_type = "recovery.decision_cancelled"
+            description = "Linked RETRY decision cancelled after reconciliation escalated."
+        else:
+            reason_code = (
+                "RECONCILE_SUCCEEDED"
+                if outcome is ReconciliationOutcome.SUCCEEDED
+                else "RECONCILE_FAILED"
+            )
+            decision.status = RecoveryDecisionStatus.EXECUTED.value
+            decision.updated_at = ts
+            event_type = "recovery.decision_executed"
+            description = (
+                "Linked RETRY decision marked EXECUTED after reconciliation completed "
+                f"({outcome.value})."
+            )
+
+        self._repo.save_recovery_decision(session, decision=decision)
+        self._audit_repo.append(
+            session,
+            event_type=event_type,
+            actor_type=AuditActorType.SYSTEM,
+            actor_id=_RECONCILE_ACTOR_ID,
+            action_id=action.id,
+            execution_id=execution.id,
+            agent_id=action.agent_id,
+            description=description,
+            event_data={
+                "decision_id": str(decision.id),
+                "execution_id": str(execution.id),
+                "action_id": str(action.id),
+                "recovery_action": decision.recovery_action,
+                "previous_status": previous_status,
+                "new_status": decision.status,
+                "reason_codes": [reason_code],
+                "attempt_number": latest_attempt.attempt_number,
+                "reconciliation_outcome": outcome.value,
+            },
+            correlation_id=action.correlation_id,
+        )
+
     def _escalate_locked(
         self,
         session: Session,
@@ -84,6 +192,7 @@ class ReconciliationService:
         reason: str,
         claim_token: str | None = None,
     ) -> ReconciliationResponse:
+        done_at = utc_now()
         execution.status = ExecutionState.ESCALATED.value
         execution.completed_at = None
         action.status = ActionState.ESCALATED.value
@@ -105,6 +214,15 @@ class ReconciliationService:
             description="Execution escalated during reconciliation.",
             event_data=event_data,
             correlation_id=action.correlation_id,
+        )
+        self._finalize_linked_retry_decision_locked(
+            session,
+            action=action,
+            execution=execution,
+            done_at=done_at,
+            outcome=ReconciliationOutcome.INDETERMINATE,
+            escalated=True,
+            escalation_reason=reason,
         )
         session.commit()
         return ReconciliationResponse(
@@ -420,6 +538,19 @@ class ReconciliationService:
                 description=desc,
                 event_data=event_data,
                 correlation_id=correlation_id,
+            )
+            self._finalize_linked_retry_decision_locked(
+                session,
+                action=locked_action,
+                execution=locked_exec,
+                done_at=done_at,
+                outcome=outcome,
+                escalated=(locked_exec.status == ExecutionState.ESCALATED.value),
+                escalation_reason=(
+                    "MAX_RECONCILIATION_ATTEMPTS_EXCEEDED"
+                    if locked_exec.status == ExecutionState.ESCALATED.value
+                    else None
+                ),
             )
             session.commit()
         except ConflictError:

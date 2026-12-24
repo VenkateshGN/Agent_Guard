@@ -310,6 +310,7 @@ def test_recovery_decision_execution_consistency_constraints(pg_session: Session
         execution_attempt_id=attempt_a.id,
         recovery_action=RecoveryAction.RECONCILE.value,
         reason="Attempt timed out; verify remote state first.",
+        status=RecoveryDecisionStatus.EXECUTED.value,
     )
     pg_session.add(valid_decision)
     pg_session.flush()
@@ -321,13 +322,17 @@ def test_recovery_decision_execution_consistency_constraints(pg_session: Session
         execution_attempt_id=None,
         recovery_action=RecoveryAction.WAIT.value,
         reason="Execution-level backoff before reconciliation.",
+        status=RecoveryDecisionStatus.EXECUTED.value,
     )
     pg_session.add(exec_level_decision)
     pg_session.flush()
     assert exec_level_decision.execution_attempt_id is None
 
     # 3. Invalid: references an attempt belonging to a DIFFERENT execution (must be rejected).
-    with pytest.raises(IntegrityError), pg_session.begin_nested():
+    with (
+        pytest.raises(IntegrityError, match="fk_recovery_decisions_execution_attempt_same_exec"),
+        pg_session.begin_nested(),
+    ):
         pg_session.add(
             RecoveryDecision(
                 execution_id=exec_a.id,

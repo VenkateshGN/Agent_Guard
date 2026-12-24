@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     verification_backoff_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
     verification_max_attempts: int = Field(default=3, ge=1, le=20)
 
+    # Recovery retry bounds (maximum TOTAL provider attempts per logical Execution,
+    # including the original attempt #1).
+    recovery_max_retry_attempts: int = Field(default=3, ge=1, le=20)
+    recovery_retry_backoff_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
+
     # Risk assessment thresholds (0 < medium < high < critical <= 100)
     risk_medium_threshold: int = Field(default=25, ge=1, le=98)
     risk_high_threshold: int = Field(default=50, ge=2, le=99)

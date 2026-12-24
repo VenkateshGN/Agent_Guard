@@ -69,6 +69,7 @@ class RecoveryAction(StrEnum):
     COMPENSATE = "COMPENSATE"
     WAIT = "WAIT"
     ESCALATE = "ESCALATE"
+    NO_ACTION = "NO_ACTION"
 
 
 class ApprovalStatus(StrEnum):

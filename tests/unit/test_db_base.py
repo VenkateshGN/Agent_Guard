@@ -92,6 +92,7 @@ def test_finalized_lifecycle_enums_match_spec() -> None:
         "COMPENSATE",
         "WAIT",
         "ESCALATE",
+        "NO_ACTION",
     }
 
 
@@ -100,7 +101,7 @@ def test_enum_check_constraint_builds_valid_expression() -> None:
     constraint = enum_check_constraint("state", RecoveryAction)
     assert constraint.name == "state_valid"
     assert str(constraint.sqltext) == (
-        "state IN ('RETRY', 'RECONCILE', 'COMPENSATE', 'WAIT', 'ESCALATE')"
+        "state IN ('RETRY', 'RECONCILE', 'COMPENSATE', 'WAIT', 'ESCALATE', 'NO_ACTION')"
     )
 
 

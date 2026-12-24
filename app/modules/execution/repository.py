@@ -20,6 +20,7 @@ from app.db.models.approval import Approval
 from app.db.models.audit_event import AuditEvent
 from app.db.models.execution import Execution
 from app.db.models.execution_attempt import ExecutionAttempt
+from app.db.models.recovery_decision import RecoveryDecision
 
 
 class ExecutionRepository:
@@ -302,6 +303,49 @@ class ExecutionRepository:
             .limit(1)
         )
         return session.execute(stmt).scalar_one_or_none()
+
+    def lock_attempts_for_update(
+        self,
+        session: Session,
+        *,
+        execution_id: UUID,
+    ) -> list[ExecutionAttempt]:
+        """Lock all ExecutionAttempts ordered deterministically (canonical lock step 4)."""
+        stmt = (
+            select(ExecutionAttempt)
+            .where(ExecutionAttempt.execution_id == execution_id)
+            .order_by(ExecutionAttempt.attempt_number.asc(), ExecutionAttempt.id.asc())
+            .with_for_update()
+        )
+        return list(session.execute(stmt).scalars().all())
+
+    def lock_recovery_decision_for_update(
+        self,
+        session: Session,
+        *,
+        decision_id: UUID,
+        execution_id: UUID,
+    ) -> RecoveryDecision | None:
+        """Lock a RecoveryDecision scoped to execution_id (canonical lock step 5)."""
+        stmt = (
+            select(RecoveryDecision)
+            .where(
+                RecoveryDecision.id == decision_id,
+                RecoveryDecision.execution_id == execution_id,
+            )
+            .with_for_update()
+        )
+        return session.execute(stmt).scalar_one_or_none()
+
+    def save_recovery_decision(
+        self,
+        session: Session,
+        *,
+        decision: RecoveryDecision,
+    ) -> None:
+        """Flush RecoveryDecision lifecycle update (no commit)."""
+        session.add(decision)
+        session.flush()
 
     def save_execution_and_action(
         self,
