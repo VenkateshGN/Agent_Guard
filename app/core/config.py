@@ -49,6 +49,22 @@ class Settings(BaseSettings):
     # Human Approval Reviewer Authentication (optional MVP shared key; fail-closed when unset)
     reviewer_api_key: SecretStr | None = None
 
+    # Execution Controller bounds (seconds; adapter calls run outside DB transactions)
+    execution_timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)
+    stale_attempt_grace_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
+
+    # Reconciliation bounds & lease settings
+    reconciliation_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120.0)
+    stale_reconciliation_grace_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
+    reconciliation_backoff_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
+    reconciliation_max_attempts: int = Field(default=3, ge=1, le=20)
+
+    # Outcome Verification bounds, lease, and backoff settings
+    verification_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120.0)
+    verification_lease_grace_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
+    verification_backoff_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
+    verification_max_attempts: int = Field(default=3, ge=1, le=20)
+
     # Risk assessment thresholds (0 < medium < high < critical <= 100)
     risk_medium_threshold: int = Field(default=25, ge=1, le=98)
     risk_high_threshold: int = Field(default=50, ge=2, le=99)

@@ -6,19 +6,18 @@
 
 AgentGuard evaluates AI agent actions before execution, verifies actual outcomes after execution, diagnoses failures, and determines safe recovery strategies.
 
-## Current Milestone: Week 3 — Complete (Safety, Policy, Risk, Evaluation & Human Approval)
+## Current Milestone: Week 4 — Complete (Execution Controller, Outcome Verification & Crash Recovery)
 
 Completed milestones:
 - **Week 1 (committed `cec079a`):** Repository/runtime foundation, Python `3.12` + `uv`, Pydantic Settings, synchronous SQLAlchemy 2.0, PostgreSQL 16 + Redis 7 Docker Compose, `/health` & `/ready`, 11 core ORM models, Alembic migrations `0001`–`0003` (head `ff0546ee56fe`).
 - **Week 2 (committed `0c25df3`, `10b34c6`):** Security foundation (peppered HMAC-SHA256 API keys), Agent Integration Gateway (`/api/v1/agents/me`, `/api/v1/actions`), append-only `AuditRepository`, security hardening, and administrator provisioning CLI (`app/cli.py`).
-- **Week 3 (Steps 3A–3F, verified live — see [docs/week3-architecture.md](docs/week3-architecture.md)):**
-  - **Action Safety Engine (`app/modules/safety/`):** Universal structural safety validation, token-normalized secret/credential detection, and `ActionTypeSpec` registry.
-  - **Policy Evaluation Engine (`app/modules/policy/`):** Strict `PolicyRulesSchema`, default-deny, deny-overrides (`DENY > REQUIRE_APPROVAL > ALLOW`), paired approval timeout/reason, deterministic JSONB snapshots.
-  - **Risk Assessment Engine (`app/modules/risk/`):** Six-factor deterministic 0–100 scorer with configurable thresholds, weights (sum = 100), and `USD` financial bands.
-  - **Evaluation Orchestrator (`app/modules/evaluation/`):** Atomic `Safety -> Policy -> Risk` evaluation with `SELECT ... FOR UPDATE`, idempotent replay, and agent-scoped endpoints (`/api/v1/actions/{action_id}/evaluate`, `/evaluation`, `/risk-assessments`).
-  - **Human Approval Manager (`app/modules/approvals/`):** Isolated reviewer auth (`X-Reviewer-Key` + `X-Reviewer-ID`, optional `REVIEWER_API_KEY` failing closed with `503`), pending approval listing, atomic approve/reject decisions, opportunistic expiry, and explicit batch expiry sweep (`/api/v1/approvals/{pending,expire,{approval_id}/approve,{approval_id}/reject}`).
+- **Week 3 (committed `8f230b2` — see [docs/week3-architecture.md](docs/week3-architecture.md)):**
+  - Action Safety Engine (`app/modules/safety/`), Policy Evaluation Engine (`app/modules/policy/`), Risk Assessment Engine (`app/modules/risk/`), Evaluation Orchestrator (`app/modules/evaluation/`), and Human Approval Manager (`app/modules/approvals/`).
+- **Week 4 (Steps 4A–4D, pending commit — see [docs/week4-execution-architecture.md](docs/week4-execution-architecture.md)):**
+  - **Execution Controller (`app/modules/execution/`):** Three-phase execution outside DB transactions, explicit 5-flag `AdapterCapabilities`, deterministic `MockExecutionAdapter`, internal provider idempotency keys, agent-scoped execution APIs (`/api/v1/actions/{action_id}/execute`, `/execution`, `/execution/attempts`, `/api/v1/executions`).
+  - **Outcome Verification & Crash Recovery:** Deterministic expected-state builder, persistent claim leases & backoff via `audit_events`, strict field/enum validation, stale `STARTED` attempt detector, and lease-protected reconciliation (`POST /api/v1/executions/{verify,reconcile,sweep-stale,reconcile-unknown}` under reviewer auth).
 
-> **MVP Scope Note:** Week 3 performs **no** external business execution and creates **no** `Execution` or `ExecutionAttempt` records. Shared `REVIEWER_API_KEY` authentication is an MVP control; see [docs/week3-architecture.md](docs/week3-architecture.md) for limitations and the OIDC/JWT upgrade path.
+> **MVP Scope Note:** Week 4 uses an in-memory `MockExecutionAdapter` only and performs **no** automatic retries or `RecoveryDecision` writes (Week 5). Shared `REVIEWER_API_KEY` authentication is an MVP control; see [docs/week3-architecture.md](docs/week3-architecture.md) and [docs/week4-execution-architecture.md](docs/week4-execution-architecture.md).
 
 ## Local Setup (Windows PowerShell)
 
@@ -94,7 +93,7 @@ uv run alembic current
 
 - **Week 1 (Completed):** Foundation, 11 core ORM models, Alembic migrations `0001`–`0003`, database hardening.
 - **Week 2 (Completed):** Security foundation, Agent Integration Gateway REST API, security hardening, provisioning CLI.
-- **Week 3 (Completed — pending commit):** Action Safety Engine, Policy Evaluation Engine, Risk Assessment Engine, Evaluation Orchestrator, Human Approval Manager, live PostgreSQL concurrency & security verification.
-- **Week 4 (Planned):** Execution controller, state management, outcome verification, execution idempotency.
-- **Week 5 (Planned):** Failure diagnosis, reconciliation, intelligent recovery.
+- **Week 3 (Completed — committed `8f230b2`):** Action Safety Engine, Policy Evaluation Engine, Risk Assessment Engine, Evaluation Orchestrator, Human Approval Manager, live PostgreSQL concurrency & security verification.
+- **Week 4 (Completed — pending commit):** Execution Controller, three-phase lifecycle, Outcome Verification, Stale-Attempt Detection, Reconciliation, live PostgreSQL E2E & concurrency verification.
+- **Week 5 (Planned):** Failure diagnosis, `RecoveryDecision` engine, authorized retry/compensation.
 - **Week 6 (Planned):** Python SDK / agent integrations, React + TypeScript dashboard, full integration & Docker deployment.

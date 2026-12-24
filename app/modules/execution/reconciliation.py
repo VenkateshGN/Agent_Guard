@@ -1,0 +1,483 @@
+"""Three-phase provider reconciliation service for UNKNOWN / stale RECONCILING executions.
+
+Strict invariants:
+- Never rewrites historical ``ExecutionAttempt`` rows (a stale UNKNOWN attempt stays UNKNOWN).
+- Never authorizes retries or creates ``RecoveryDecision`` rows (deferred to Week 5).
+- Enforces ``supports_outcome_lookup`` and ``supports_authoritative_absence`` capability gates.
+- Downgrades unsupported ``ABSENT`` responses to ``INDETERMINATE``.
+- Never populates ``Execution.verified_at`` (reconciliation != outcome verification).
+- Never exposes ``claim_token`` or internal ``executions.idempotency_key``.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.core.enums import ActionState, AuditActorType, ExecutionState
+from app.core.exceptions import (
+    ConflictError,
+    InternalServerError,
+    RequestValidationError,
+    ResourceNotFoundError,
+)
+from app.core.logging import get_logger
+from app.db.base import utc_now
+from app.modules.audit.repository import AuditRepository
+from app.modules.execution.adapters import (
+    DEFAULT_ADAPTER_REGISTRY,
+    AdapterRegistry,
+    ReconciliationOutcome,
+)
+from app.modules.execution.repository import ExecutionRepository
+from app.modules.execution.schemas import ReconcileSweepResponse, ReconciliationResponse
+
+logger = get_logger(__name__)
+
+DEFAULT_RECONCILE_SWEEP_LIMIT = 100
+MAX_RECONCILE_SWEEP_LIMIT = 500
+_RECONCILE_ACTOR_ID = "reconciliation-service"
+_CLAIM_EVENT_TYPE = "execution.reconciliation_attempted"
+
+
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+class ReconciliationService:
+    """Safely reconciles UNKNOWN and expired RECONCILING executions using persistent claims."""
+
+    def __init__(
+        self,
+        *,
+        execution_repo: ExecutionRepository | None = None,
+        audit_repo: AuditRepository | None = None,
+        adapter_registry: AdapterRegistry | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self._repo = execution_repo or ExecutionRepository()
+        self._audit_repo = audit_repo or AuditRepository()
+        self._registry = adapter_registry or DEFAULT_ADAPTER_REGISTRY
+        self._settings = settings
+
+    def _get_settings(self) -> Settings:
+        return self._settings if self._settings is not None else get_settings()
+
+    def _escalate_locked(
+        self,
+        session: Session,
+        *,
+        action,
+        execution,
+        reason: str,
+        claim_token: str | None = None,
+    ) -> ReconciliationResponse:
+        execution.status = ExecutionState.ESCALATED.value
+        execution.completed_at = None
+        action.status = ActionState.ESCALATED.value
+        event_data: dict[str, object] = {
+            "execution_id": str(execution.id),
+            "reason_code": reason,
+        }
+        if claim_token is not None:
+            event_data["claim_token"] = claim_token
+        self._repo.save_execution_and_action(session, execution=execution, action=action)
+        self._audit_repo.append(
+            session,
+            event_type="execution.escalated",
+            actor_type=AuditActorType.SYSTEM,
+            actor_id=_RECONCILE_ACTOR_ID,
+            action_id=action.id,
+            execution_id=execution.id,
+            agent_id=action.agent_id,
+            description="Execution escalated during reconciliation.",
+            event_data=event_data,
+            correlation_id=action.correlation_id,
+        )
+        session.commit()
+        return ReconciliationResponse(
+            execution_id=execution.id,
+            action_id=action.id,
+            outcome=ReconciliationOutcome.INDETERMINATE,
+            execution_status=ExecutionState.ESCALATED,
+            action_status=ActionState.ESCALATED,
+        )
+
+    def reconcile_execution(
+        self,
+        session: Session,
+        *,
+        execution_id: UUID,
+    ) -> ReconciliationResponse:
+        """Run one lease-protected reconciliation cycle for an UNKNOWN/stale-RECONCILING row."""
+        settings = self._get_settings()
+
+        # ------------------------------------------------------------------
+        # PHASE 1: Lock, validate eligibility/capability/backoff/attempts, claim
+        # ------------------------------------------------------------------
+        action_id = self._repo.get_execution_action_id(session, execution_id=execution_id)
+        if action_id is None:
+            raise ResourceNotFoundError("Execution was not found.", code="EXECUTION_NOT_FOUND")
+
+        action = self._repo.lock_action_by_id_for_update(session, action_id=action_id)
+        if action is None:
+            raise ResourceNotFoundError("Execution was not found.", code="EXECUTION_NOT_FOUND")
+
+        execution = self._repo.lock_execution_for_update(
+            session,
+            execution_id=execution_id,
+            action_id=action.id,
+        )
+        if execution is None:
+            raise ResourceNotFoundError("Execution was not found.", code="EXECUTION_NOT_FOUND")
+
+        now = utc_now()
+        if execution.status not in (
+            ExecutionState.UNKNOWN.value,
+            ExecutionState.RECONCILING.value,
+        ):
+            raise ConflictError(
+                "Execution is not eligible for reconciliation.",
+                code="EXECUTION_NOT_RECONCILABLE",
+            )
+
+        latest_claim = self._repo.get_latest_audit_event_by_type(
+            session,
+            execution_id=execution.id,
+            event_type=_CLAIM_EVENT_TYPE,
+        )
+        attempt_count = self._repo.count_audit_events_by_type(
+            session,
+            execution_id=execution.id,
+            event_type=_CLAIM_EVENT_TYPE,
+        )
+
+        if execution.status == ExecutionState.RECONCILING.value:
+            lease_exp = (
+                _parse_iso_utc((latest_claim.event_data or {}).get("lease_expires_at"))
+                if latest_claim is not None
+                else None
+            )
+            if lease_exp is None:
+                # Defensive fallback using Execution.updated_at.
+                stale_window = timedelta(
+                    seconds=settings.reconciliation_timeout_seconds
+                    + settings.stale_reconciliation_grace_seconds
+                )
+                lease_exp = execution.updated_at + stale_window
+            if lease_exp > now:
+                raise ConflictError(
+                    "Reconciliation is already in progress for this execution.",
+                    code="RECONCILIATION_ALREADY_IN_PROGRESS",
+                )
+        else:
+            latest_indet = self._repo.get_latest_audit_event_by_type(
+                session,
+                execution_id=execution.id,
+                event_type="execution.reconciliation_indeterminate",
+            )
+            if latest_indet is not None:
+                next_retry_at = _parse_iso_utc((latest_indet.event_data or {}).get("next_retry_at"))
+                if next_retry_at is not None and now < next_retry_at:
+                    raise ConflictError(
+                        "Reconciliation backoff window is still active.",
+                        code="RECONCILIATION_BACKOFF_ACTIVE",
+                    )
+
+        adapter = self._registry.get(action.action_type)
+        if adapter is None or not adapter.capabilities.supports_outcome_lookup:
+            try:
+                return self._escalate_locked(
+                    session,
+                    action=action,
+                    execution=execution,
+                    reason="RECONCILIATION_UNSUPPORTED",
+                )
+            except SQLAlchemyError as exc:
+                session.rollback()
+                logger.error(
+                    "Database error escalating unsupported reconciliation: %s",
+                    exc.__class__.__name__,
+                    extra={"execution_id": str(execution_id)},
+                )
+                raise InternalServerError() from exc
+
+        if attempt_count >= settings.reconciliation_max_attempts:
+            try:
+                return self._escalate_locked(
+                    session,
+                    action=action,
+                    execution=execution,
+                    reason="MAX_RECONCILIATION_ATTEMPTS_EXCEEDED",
+                )
+            except SQLAlchemyError as exc:
+                session.rollback()
+                logger.error(
+                    "Database error escalating exhausted reconciliation: %s",
+                    exc.__class__.__name__,
+                    extra={"execution_id": str(execution_id)},
+                )
+                raise InternalServerError() from exc
+
+        claim_token = uuid4().hex
+        attempt_number = attempt_count + 1
+        lease_expires_at = now + timedelta(
+            seconds=settings.reconciliation_timeout_seconds
+            + settings.stale_reconciliation_grace_seconds
+        )
+        internal_idem_key = execution.idempotency_key
+        external_reference = execution.external_reference
+        correlation_id = action.correlation_id
+        agent_id = action.agent_id
+        caps = adapter.capabilities
+
+        try:
+            execution.status = ExecutionState.RECONCILING.value
+            execution.completed_at = None
+            self._repo.save_execution_and_action(session, execution=execution, action=action)
+            self._audit_repo.append(
+                session,
+                event_type=_CLAIM_EVENT_TYPE,
+                actor_type=AuditActorType.SYSTEM,
+                actor_id=_RECONCILE_ACTOR_ID,
+                action_id=action.id,
+                execution_id=execution.id,
+                agent_id=agent_id,
+                description="Provider reconciliation attempt claimed.",
+                event_data={
+                    "execution_id": str(execution.id),
+                    "attempt_number": attempt_number,
+                    "claim_token": claim_token,
+                    "claimed_at": now.isoformat(),
+                    "lease_expires_at": lease_expires_at.isoformat(),
+                },
+                correlation_id=correlation_id,
+            )
+            session.commit()
+        except SQLAlchemyError as exc:
+            session.rollback()
+            logger.error(
+                "Database error claiming reconciliation: %s",
+                exc.__class__.__name__,
+                extra={"execution_id": str(execution_id)},
+            )
+            raise InternalServerError() from exc
+
+        # ------------------------------------------------------------------
+        # PHASE 2: Invoke adapter.reconcile() outside any DB transaction
+        # ------------------------------------------------------------------
+        try:
+            raw_outcome = adapter.reconcile(
+                idempotency_key=internal_idem_key,
+                external_reference=external_reference,
+            )
+        except Exception as exc:  # noqa: BLE001 — fail closed to INDETERMINATE
+            logger.warning(
+                "Reconciliation adapter raised error: %s",
+                exc.__class__.__name__,
+                extra={"execution_id": str(execution_id), "correlation_id": correlation_id},
+            )
+            raw_outcome = ReconciliationOutcome.INDETERMINATE
+
+        if not isinstance(raw_outcome, ReconciliationOutcome):
+            outcome = ReconciliationOutcome.INDETERMINATE
+        elif (
+            raw_outcome is ReconciliationOutcome.ABSENT and not caps.supports_authoritative_absence
+        ):
+            # Eventual-consistency NOT_FOUND must never count as proof of non-execution.
+            outcome = ReconciliationOutcome.INDETERMINATE
+        else:
+            outcome = raw_outcome
+
+        # ------------------------------------------------------------------
+        # PHASE 3: Re-lock, verify claim token (zombie protection), finalize
+        # ------------------------------------------------------------------
+        done_at = utc_now()
+        try:
+            locked_action = self._repo.lock_action_by_id_for_update(session, action_id=action_id)
+            if locked_action is None:
+                session.rollback()
+                raise InternalServerError()
+
+            locked_exec = self._repo.lock_execution_for_update(
+                session,
+                execution_id=execution_id,
+                action_id=locked_action.id,
+            )
+            if locked_exec is None:
+                session.rollback()
+                raise InternalServerError()
+
+            current_claim = self._repo.get_latest_audit_event_by_type(
+                session,
+                execution_id=locked_exec.id,
+                event_type=_CLAIM_EVENT_TYPE,
+            )
+            current_token = (
+                (current_claim.event_data or {}).get("claim_token") if current_claim else None
+            )
+            if (
+                locked_exec.status != ExecutionState.RECONCILING.value
+                or current_token != claim_token
+            ):
+                session.rollback()
+                raise ConflictError(
+                    "Reconciliation claim is no longer current.",
+                    code="STALE_RECONCILIATION_CLAIM",
+                )
+
+            if outcome is ReconciliationOutcome.SUCCEEDED:
+                locked_exec.status = ExecutionState.SUCCEEDED.value
+                locked_exec.completed_at = max(done_at, locked_exec.started_at or done_at)
+                # Reconciliation does NOT populate verified_at (verification is separate).
+                locked_exec.verified_at = None
+                locked_action.status = ActionState.COMPLETED.value
+                event_type = "execution.reconciled_succeeded"
+                desc = "Reconciliation confirmed execution succeeded at provider."
+                event_data: dict[str, object] = {
+                    "execution_id": str(locked_exec.id),
+                    "claim_token": claim_token,
+                    "attempt_number": attempt_number,
+                }
+            elif outcome is ReconciliationOutcome.FAILED:
+                locked_exec.status = ExecutionState.FAILED.value
+                locked_exec.completed_at = max(done_at, locked_exec.started_at or done_at)
+                locked_exec.verified_at = None
+                locked_action.status = ActionState.FAILED.value
+                event_type = "execution.reconciled_failed"
+                desc = "Reconciliation confirmed execution failed without side effects."
+                event_data = {
+                    "execution_id": str(locked_exec.id),
+                    "claim_token": claim_token,
+                    "attempt_number": attempt_number,
+                }
+            elif outcome is ReconciliationOutcome.ABSENT:
+                # Step 4C records authoritative absence for Week 5 Recovery Engine only.
+                # It MUST NOT inspect supports_retry_after_absent, retry, or escalate here.
+                locked_exec.status = ExecutionState.UNKNOWN.value
+                locked_exec.completed_at = None
+                locked_action.status = ActionState.EXECUTING.value
+                event_type = "execution.reconciliation_absent"
+                desc = "Reconciliation confirmed provider never received execution."
+                event_data = {
+                    "execution_id": str(locked_exec.id),
+                    "claim_token": claim_token,
+                    "attempt_number": attempt_number,
+                }
+            else:
+                if attempt_number >= settings.reconciliation_max_attempts:
+                    locked_exec.status = ExecutionState.ESCALATED.value
+                    locked_exec.completed_at = None
+                    locked_action.status = ActionState.ESCALATED.value
+                    event_type = "execution.escalated"
+                    desc = "Max reconciliation attempts reached; execution escalated."
+                    event_data = {
+                        "execution_id": str(locked_exec.id),
+                        "claim_token": claim_token,
+                        "attempt_number": attempt_number,
+                        "reason_code": "MAX_RECONCILIATION_ATTEMPTS_EXCEEDED",
+                    }
+                else:
+                    next_retry_at = done_at + timedelta(
+                        seconds=settings.reconciliation_backoff_seconds
+                    )
+                    locked_exec.status = ExecutionState.UNKNOWN.value
+                    locked_exec.completed_at = None
+                    event_type = "execution.reconciliation_indeterminate"
+                    desc = "Reconciliation outcome was indeterminate."
+                    event_data = {
+                        "execution_id": str(locked_exec.id),
+                        "claim_token": claim_token,
+                        "attempt_number": attempt_number,
+                        "next_retry_at": next_retry_at.isoformat(),
+                    }
+
+            self._repo.save_execution_and_action(
+                session,
+                execution=locked_exec,
+                action=locked_action,
+            )
+            self._audit_repo.append(
+                session,
+                event_type=event_type,
+                actor_type=AuditActorType.SYSTEM,
+                actor_id=_RECONCILE_ACTOR_ID,
+                action_id=locked_action.id,
+                execution_id=locked_exec.id,
+                agent_id=agent_id,
+                description=desc,
+                event_data=event_data,
+                correlation_id=correlation_id,
+            )
+            session.commit()
+        except ConflictError:
+            raise
+        except SQLAlchemyError as exc:
+            session.rollback()
+            logger.error(
+                "Database error finalizing reconciliation: %s",
+                exc.__class__.__name__,
+                extra={"execution_id": str(execution_id), "correlation_id": correlation_id},
+            )
+            raise InternalServerError() from exc
+
+        return ReconciliationResponse(
+            execution_id=locked_exec.id,
+            action_id=locked_action.id,
+            outcome=outcome,
+            execution_status=ExecutionState(locked_exec.status),
+            action_status=ActionState(locked_action.status),
+        )
+
+    def reconcile_unknown(
+        self,
+        session: Session,
+        *,
+        limit: int = DEFAULT_RECONCILE_SWEEP_LIMIT,
+    ) -> ReconcileSweepResponse:
+        """Run bounded reconciliation over eligible UNKNOWN and stale RECONCILING executions."""
+        if isinstance(limit, bool) or not (1 <= limit <= MAX_RECONCILE_SWEEP_LIMIT):
+            raise RequestValidationError(
+                f"limit must be between 1 and {MAX_RECONCILE_SWEEP_LIMIT}.",
+                code="VALIDATION_ERROR",
+            )
+
+        settings = self._get_settings()
+        stale_window = timedelta(
+            seconds=settings.reconciliation_timeout_seconds
+            + settings.stale_reconciliation_grace_seconds
+        )
+        now = utc_now()
+        candidates = self._repo.list_reconcilable_executions(
+            session,
+            stale_reconciling_cutoff=now - stale_window,
+            limit=limit,
+        )
+        results: list[ReconciliationResponse] = []
+
+        for _action_id, exec_id in candidates:
+            try:
+                resp = self.reconcile_execution(session, execution_id=exec_id)
+                results.append(resp)
+            except ConflictError:
+                session.rollback()
+                continue
+            except InternalServerError:
+                continue
+
+        return ReconcileSweepResponse(
+            processed_count=len(results),
+            results=results,
+        )
