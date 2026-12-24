@@ -14,6 +14,7 @@ from app.core.exceptions import AgentGuardError, InternalServerError
 from app.core.logging import configure_logging, get_logger
 from app.db.session import check_database_connection, dispose_engine
 from app.modules.approvals.router import router as approvals_router
+from app.modules.dashboard.router import router as dashboard_router
 from app.modules.diagnosis.router import router as diagnosis_router
 from app.modules.evaluation.router import router as evaluation_router
 from app.modules.execution.router import router as execution_router
@@ -161,6 +162,7 @@ def create_app() -> FastAPI:
     application.include_router(execution_router)
     application.include_router(diagnosis_router)
     application.include_router(recovery_router)
+    application.include_router(dashboard_router)
 
     @application.get("/health", tags=["Health"])
     def health_check() -> dict[str, str]:
