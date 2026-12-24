@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentguard-langgraph"
+version = "0.1.0"
+description = "LangGraph integration and protected-tool wrappers for AgentGuard"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph>=0.6,<0.7",
+    "agentguard-sdk>=0.1.0,<0.2.0",
+]
+
+[tool.setuptools]
+package-dir = {"integrations.langgraph" = "."}
+packages = ["integrations.langgraph", "integrations.langgraph.examples"]
