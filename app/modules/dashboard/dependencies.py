@@ -1,18 +1,23 @@
-"""Dashboard authentication dependency (strictly isolated reviewer-only auth).
+"""Dashboard authentication & RBAC dependencies (isolated from Agent API keys).
 
-MVP limitation: relies on shared server-side ``REVIEWER_API_KEY`` with caller-asserted
-``X-Reviewer-ID``. Production deployments should migrate to OIDC/JWT + RBAC.
-Agent Bearer credentials are NEVER accepted on dashboard endpoints.
+Delegates to ``app.modules.approvals.dependencies`` so ``REVIEWER_AUTH_MODE``
+(``legacy_shared_key`` / ``hybrid`` / ``oidc``) and server-side RBAC apply uniformly.
+Agent Bearer API keys are NEVER accepted on dashboard endpoints.
 """
 
+from app.core.rbac import Permission
 from app.modules.approvals.dependencies import (
     AuthenticatedReviewer,
     get_authenticated_reviewer,
+    require_permission,
 )
 
-require_dashboard_reviewer = get_authenticated_reviewer
+require_dashboard_reviewer = require_permission(Permission.DASHBOARD_READ)
+require_audit_reader = require_permission(Permission.AUDIT_READ)
 
 __all__ = [
     "AuthenticatedReviewer",
+    "get_authenticated_reviewer",
+    "require_audit_reader",
     "require_dashboard_reviewer",
 ]
