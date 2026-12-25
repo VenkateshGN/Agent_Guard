@@ -55,6 +55,8 @@ class FaultInjectingAdapter:
     """Thread-safe scripted ExecutionAdapter modeling real distributed failure boundaries."""
 
     name = "fault-injecting-test-adapter"
+    # In-memory test double uses parent-process barriers/ledgers (not subprocess-serializable).
+    is_in_process_mock = True
 
     def __init__(
         self,

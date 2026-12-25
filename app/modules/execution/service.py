@@ -45,6 +45,8 @@ from app.modules.execution.adapters import (
     AdapterResult,
     ExecutionCommand,
 )
+from app.modules.execution.adapters.registry import build_adapter_env
+from app.modules.execution.isolation.runner import SubprocessExecutionRunner
 from app.modules.execution.outcomes import map_adapter_result, unknown_result_for_exception
 from app.modules.execution.repository import ExecutionRepository
 from app.modules.execution.schemas import (
@@ -125,11 +127,13 @@ class ExecutionService:
         audit_repo: AuditRepository | None = None,
         adapter_registry: AdapterRegistry | None = None,
         settings: Settings | None = None,
+        isolation_runner: SubprocessExecutionRunner | None = None,
     ) -> None:
         self._repo = execution_repo or ExecutionRepository()
         self._audit_repo = audit_repo or AuditRepository()
         self._registry = adapter_registry or DEFAULT_ADAPTER_REGISTRY
         self._settings = settings
+        self._isolation_runner = isolation_runner
 
     def _get_settings(self) -> Settings:
         return self._settings if self._settings is not None else get_settings()
@@ -227,6 +231,8 @@ class ExecutionService:
         action.status = ActionState.EXECUTING.value
 
         # Snapshot plain values for Phase 2 before commit expires ORM attributes.
+        # Timeout always comes from trusted application config, never untrusted action payload.
+        trusted_timeout = settings.resolve_execution_timeout(adapter.name)
         command = ExecutionCommand(
             execution_id=execution_id,
             attempt_id=attempt_id,
@@ -239,7 +245,7 @@ class ExecutionService:
             context=dict(action.context or {}),
             idempotency_key=internal_idem_key,
             correlation_id=action.correlation_id,
-            timeout_seconds=settings.execution_timeout_seconds,
+            timeout_seconds=trusted_timeout,
         )
         correlation_id = action.correlation_id
         attempt_started_at = now
@@ -306,8 +312,25 @@ class ExecutionService:
         # ------------------------------------------------------------------
         # PHASE 2: External adapter call (ZERO database transactions / locks)
         # ------------------------------------------------------------------
+        use_isolation = self._isolation_runner is not None or (
+            settings.execution_isolation_enabled
+            and not getattr(adapter, "is_in_process_mock", False)
+        )
         try:
-            adapter_result = adapter.execute(command)
+            if use_isolation:
+                runner = self._isolation_runner or SubprocessExecutionRunner(
+                    grace_terminate_seconds=settings.execution_grace_terminate_seconds,
+                    max_request_bytes=settings.execution_ipc_max_request_bytes,
+                    max_response_bytes=settings.execution_ipc_max_response_bytes,
+                )
+                adapter_result = runner.run(
+                    adapter_name=adapter.name,
+                    command=command,
+                    deadline_seconds=trusted_timeout,
+                    adapter_env=build_adapter_env(adapter.name, settings),
+                ).result
+            else:
+                adapter_result = adapter.execute(command)
         except TimeoutError:
             adapter_result = AdapterResult(
                 outcome=AdapterOutcome.TIMEOUT,

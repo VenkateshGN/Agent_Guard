@@ -23,6 +23,9 @@ class MockExecutionAdapter:
     """Thread-safe deterministic mock adapter modeling idempotent downstream behavior."""
 
     name = "mock-adapter"
+    # In-memory test double holds parent-process state (invocation counts & ledger).
+    # Real external adapters omit this flag and are isolated in a subprocess by default.
+    is_in_process_mock = True
     default_capabilities = AdapterCapabilities(
         supports_outcome_lookup=True,
         supports_authoritative_absence=True,
