@@ -12,10 +12,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.rate_limit.dependencies import enforce_rate_limit
+from app.core.rate_limit.policies import RateLimitScope
+from app.core.rbac import Permission
 from app.db.session import get_db
 from app.modules.approvals.dependencies import (
     AuthenticatedReviewer,
-    get_authenticated_reviewer,
+    require_permission,
 )
 from app.modules.execution.reconciliation import (
     DEFAULT_RECONCILE_SWEEP_LIMIT,
@@ -69,6 +72,11 @@ def execute_action(
     db: Session = Depends(get_db),
 ) -> ExecutionResponse:
     """Execute an APPROVED action owned by the authenticated agent, or replay its Execution."""
+    enforce_rate_limit(
+        scope=RateLimitScope.EXECUTION_EXECUTE,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     outcome = _execution_service.execute_action(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = outcome.response.correlation_id
     if outcome.is_replay:
@@ -147,12 +155,18 @@ def list_executions(
     status_code=status.HTTP_200_OK,
 )
 def sweep_stale_executions(
+    response: Response,
     limit: int = Query(default=DEFAULT_STALE_SWEEP_LIMIT, ge=1, le=MAX_STALE_SWEEP_LIMIT),
-    _reviewer: AuthenticatedReviewer = Depends(get_authenticated_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_permission(Permission.EXECUTION_OPERATE)),
     _correlation_id: str = Depends(resolve_correlation_id),
     db: Session = Depends(get_db),
 ) -> StaleSweepResponse:
     """Safely mark stale STARTED execution attempts UNKNOWN pending reconciliation."""
+    enforce_rate_limit(
+        scope=RateLimitScope.RECONCILIATION,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _stale_detector.sweep_stale(db, limit=limit)
 
 
@@ -162,12 +176,18 @@ def sweep_stale_executions(
     status_code=status.HTTP_200_OK,
 )
 def reconcile_unknown_executions(
+    response: Response,
     limit: int = Query(default=DEFAULT_RECONCILE_SWEEP_LIMIT, ge=1, le=MAX_RECONCILE_SWEEP_LIMIT),
-    _reviewer: AuthenticatedReviewer = Depends(get_authenticated_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_permission(Permission.EXECUTION_OPERATE)),
     _correlation_id: str = Depends(resolve_correlation_id),
     db: Session = Depends(get_db),
 ) -> ReconcileSweepResponse:
     """Run bounded reconciliation over UNKNOWN and expired RECONCILING executions."""
+    enforce_rate_limit(
+        scope=RateLimitScope.RECONCILIATION,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _reconciliation_service.reconcile_unknown(db, limit=limit)
 
 
@@ -178,11 +198,17 @@ def reconcile_unknown_executions(
 )
 def verify_execution(
     execution_id: UUID,
-    _reviewer: AuthenticatedReviewer = Depends(get_authenticated_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_permission(Permission.EXECUTION_OPERATE)),
     _correlation_id: str = Depends(resolve_correlation_id),
     db: Session = Depends(get_db),
 ) -> VerificationResponse:
     """Trigger post-execution downstream verification for a SUCCEEDED execution."""
+    enforce_rate_limit(
+        scope=RateLimitScope.REVIEWER_VERIFY,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _verification_service.verify_execution(db, execution_id=execution_id)
 
 
@@ -193,9 +219,15 @@ def verify_execution(
 )
 def reconcile_execution(
     execution_id: UUID,
-    _reviewer: AuthenticatedReviewer = Depends(get_authenticated_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_permission(Permission.EXECUTION_OPERATE)),
     _correlation_id: str = Depends(resolve_correlation_id),
     db: Session = Depends(get_db),
 ) -> ReconciliationResponse:
     """Trigger one lease-protected reconciliation cycle for an UNKNOWN execution."""
+    enforce_rate_limit(
+        scope=RateLimitScope.RECONCILIATION,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _reconciliation_service.reconcile_execution(db, execution_id=execution_id)

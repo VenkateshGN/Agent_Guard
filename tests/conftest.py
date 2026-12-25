@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for AgentGuard unit tests."""
+"""Shared pytest fixtures for AgentGuard unit and integration tests."""
 
 import os
 from collections.abc import Generator
@@ -46,3 +46,25 @@ def client() -> Generator[TestClient, None, None]:
         yield test_client
     dispose_engine()
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _clean_rate_limit_keys() -> Generator[None, None, None]:
+    """Delete ONLY namespaced rate-limit keys (ag:rl:v1:*) between tests when Redis is up."""
+    from redis.exceptions import RedisError
+
+    from app.core.rate_limit.policies import RATE_LIMIT_KEY_NAMESPACE
+    from app.core.rate_limit.redis_client import get_redis_client
+
+    def _purge() -> None:
+        try:
+            rl_client = get_redis_client(get_settings())
+            keys = list(rl_client.scan_iter(match=f"{RATE_LIMIT_KEY_NAMESPACE}:*", count=200))
+            if keys:
+                rl_client.delete(*keys)
+        except (RedisError, OSError):
+            pass
+
+    _purge()
+    yield
+    _purge()

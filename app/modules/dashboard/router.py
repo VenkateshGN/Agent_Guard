@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.enums import (
@@ -18,9 +18,12 @@ from app.core.enums import (
     RecoveryAction,
     RecoveryDecisionStatus,
 )
+from app.core.rate_limit.dependencies import enforce_rate_limit
+from app.core.rate_limit.policies import RateLimitScope
 from app.db.session import get_db
 from app.modules.dashboard.dependencies import (
     AuthenticatedReviewer,
+    require_audit_reader,
     require_dashboard_reviewer,
 )
 from app.modules.dashboard.filters import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
@@ -48,9 +51,15 @@ _dashboard_service = DashboardService()
 
 @router.get("/overview", response_model=DashboardOverviewResponse, status_code=status.HTTP_200_OK)
 def get_overview(
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> DashboardOverviewResponse:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.get_overview(db)
 
 
@@ -60,14 +69,20 @@ def get_overview(
     status_code=status.HTTP_200_OK,
 )
 def list_agents(
+    response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
     search: str | None = Query(default=None, max_length=128),
     status_filter: AgentStatus | None = Query(default=None, alias="status"),
     environment: AgentEnvironment | None = Query(default=None),
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[DashboardAgentItem]:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.list_agents(
         db,
         limit=limit,
@@ -85,9 +100,15 @@ def list_agents(
 )
 def get_agent_detail(
     agent_id: UUID,
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> DashboardAgentDetailResponse:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.get_agent_detail(db, agent_id=agent_id)
 
 
@@ -97,6 +118,7 @@ def get_agent_detail(
     status_code=status.HTTP_200_OK,
 )
 def list_actions(
+    response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
     agent_id: UUID | None = Query(default=None),
@@ -105,9 +127,14 @@ def list_actions(
     correlation_id: str | None = Query(default=None, max_length=128),
     created_from: datetime | None = Query(default=None),
     created_to: datetime | None = Query(default=None),
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[DashboardActionItem]:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.list_actions(
         db,
         limit=limit,
@@ -128,9 +155,15 @@ def list_actions(
 )
 def get_action_detail(
     action_id: UUID,
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> DashboardActionDetailResponse:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.get_action_detail(db, action_id=action_id)
 
 
@@ -140,15 +173,21 @@ def get_action_detail(
     status_code=status.HTTP_200_OK,
 )
 def list_approvals(
+    response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
     status_filter: ApprovalStatus | None = Query(default=None, alias="status"),
     action_id: UUID | None = Query(default=None),
     created_from: datetime | None = Query(default=None),
     created_to: datetime | None = Query(default=None),
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[DashboardApprovalItem]:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.list_approvals(
         db,
         limit=limit,
@@ -166,6 +205,7 @@ def list_approvals(
     status_code=status.HTTP_200_OK,
 )
 def list_executions(
+    response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
     status_filter: ExecutionState | None = Query(default=None, alias="status"),
@@ -173,9 +213,14 @@ def list_executions(
     action_id: UUID | None = Query(default=None),
     created_from: datetime | None = Query(default=None),
     created_to: datetime | None = Query(default=None),
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[DashboardExecutionSummary]:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.list_executions(
         db,
         limit=limit,
@@ -195,9 +240,15 @@ def list_executions(
 )
 def get_execution_detail(
     execution_id: UUID,
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> DashboardExecutionDetailResponse:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.get_execution_detail(db, execution_id=execution_id)
 
 
@@ -208,9 +259,15 @@ def get_execution_detail(
 )
 def get_execution_diagnosis(
     execution_id: UUID,
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> DashboardDiagnosisResponse:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.get_execution_diagnosis(db, execution_id=execution_id)
 
 
@@ -220,6 +277,7 @@ def get_execution_diagnosis(
     status_code=status.HTTP_200_OK,
 )
 def list_recovery_decisions(
+    response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
     recovery_action: RecoveryAction | None = Query(default=None),
@@ -227,9 +285,14 @@ def list_recovery_decisions(
     execution_id: UUID | None = Query(default=None),
     created_from: datetime | None = Query(default=None),
     created_to: datetime | None = Query(default=None),
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[DashboardRecoveryDecisionItem]:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.list_recovery_decisions(
         db,
         limit=limit,
@@ -249,9 +312,15 @@ def list_recovery_decisions(
 )
 def get_recovery_decision_detail(
     decision_id: UUID,
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    response: Response,
+    reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
     db: Session = Depends(get_db),
 ) -> DashboardRecoveryDecisionDetailResponse:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.get_recovery_decision_detail(db, decision_id=decision_id)
 
 
@@ -261,6 +330,7 @@ def get_recovery_decision_detail(
     status_code=status.HTTP_200_OK,
 )
 def list_audit_events(
+    response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(default=0, ge=0),
     event_type: str | None = Query(default=None, max_length=120),
@@ -269,9 +339,14 @@ def list_audit_events(
     execution_id: UUID | None = Query(default=None),
     created_from: datetime | None = Query(default=None),
     created_to: datetime | None = Query(default=None),
-    _reviewer: AuthenticatedReviewer = Depends(require_dashboard_reviewer),
+    reviewer: AuthenticatedReviewer = Depends(require_audit_reader),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[DashboardAuditEventItem]:
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_AUDIT_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _dashboard_service.list_audit_events(
         db,
         limit=limit,

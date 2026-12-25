@@ -36,6 +36,16 @@ class RecoveryDecisionRepository:
         stmt = select(Execution.action_id).where(Execution.id == execution_id)
         return session.execute(stmt).scalar_one_or_none()
 
+    def get_decision_recovery_action(
+        self,
+        session: Session,
+        *,
+        decision_id: UUID,
+    ) -> str | None:
+        """Non-locking lookup returning a RecoveryDecision's immutable recovery_action, or None."""
+        stmt = select(RecoveryDecision.recovery_action).where(RecoveryDecision.id == decision_id)
+        return session.execute(stmt).scalar_one_or_none()
+
     def get_decision_parent_ids(
         self,
         session: Session,

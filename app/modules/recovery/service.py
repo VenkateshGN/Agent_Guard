@@ -55,6 +55,8 @@ from app.modules.execution.adapters import (
     AdapterResult,
     ExecutionCommand,
 )
+from app.modules.execution.adapters.registry import build_adapter_env
+from app.modules.execution.isolation.runner import SubprocessExecutionRunner
 from app.modules.execution.outcomes import map_adapter_result, unknown_result_for_exception
 from app.modules.execution.reconciliation import ReconciliationService
 from app.modules.execution.service import _build_error_payload
@@ -174,10 +176,12 @@ class RecoveryDecisionService:
         reconciliation_service: ReconciliationService | None = None,
         adapter_registry: AdapterRegistry | None = None,
         settings: Settings | None = None,
+        isolation_runner: SubprocessExecutionRunner | None = None,
     ) -> None:
         self._repo = repository or RecoveryDecisionRepository()
         self._audit_repo = audit_repo or AuditRepository()
         self._settings = settings
+        self._isolation_runner = isolation_runner
         self._registry = adapter_registry or DEFAULT_ADAPTER_REGISTRY
         self._diagnosis = diagnosis_service or FailureDiagnosisService(settings=settings)
         self._evaluator = policy_evaluator or RecoveryPolicyEvaluator(
@@ -193,6 +197,15 @@ class RecoveryDecisionService:
 
     def _get_settings(self) -> Settings:
         return self._settings if self._settings is not None else get_settings()
+
+    def get_decision_recovery_action(
+        self,
+        session: Session,
+        *,
+        decision_id: UUID,
+    ) -> str | None:
+        """Return a RecoveryDecision's immutable recovery_action without acquiring row locks."""
+        return self._repo.get_decision_recovery_action(session, decision_id=decision_id)
 
     # ------------------------------------------------------------------
     # 1. Decision creation (never executes recovery or mutates execution)
@@ -1366,6 +1379,9 @@ class RecoveryDecisionService:
         execution.completed_at = None
         action.status = ActionState.EXECUTING.value
 
+        # Timeout always comes from trusted application config, never untrusted action payload.
+        adapter_name = getattr(adapter, "name", "adapter")
+        trusted_timeout = settings.resolve_execution_timeout(adapter_name)
         command = ExecutionCommand(
             execution_id=execution.id,
             attempt_id=attempt_id,
@@ -1378,7 +1394,7 @@ class RecoveryDecisionService:
             context=dict(action.context or {}),
             idempotency_key=execution.idempotency_key,
             correlation_id=action.correlation_id,
-            timeout_seconds=settings.execution_timeout_seconds,
+            timeout_seconds=trusted_timeout,
         )
         action_id = action.id
         execution_id = execution.id
@@ -1446,8 +1462,25 @@ class RecoveryDecisionService:
             raise InternalServerError() from exc
 
         # Phase 2: Invoke registered adapter OUTSIDE any DB transaction or locks.
+        use_isolation = self._isolation_runner is not None or (
+            settings.execution_isolation_enabled
+            and not getattr(adapter, "is_in_process_mock", False)
+        )
         try:
-            adapter_result = adapter.execute(command)  # type: ignore[attr-defined]
+            if use_isolation:
+                runner = self._isolation_runner or SubprocessExecutionRunner(
+                    grace_terminate_seconds=settings.execution_grace_terminate_seconds,
+                    max_request_bytes=settings.execution_ipc_max_request_bytes,
+                    max_response_bytes=settings.execution_ipc_max_response_bytes,
+                )
+                adapter_result = runner.run(
+                    adapter_name=adapter_name,
+                    command=command,
+                    deadline_seconds=trusted_timeout,
+                    adapter_env=build_adapter_env(adapter_name, settings),
+                ).result
+            else:
+                adapter_result = adapter.execute(command)  # type: ignore[attr-defined]
         except TimeoutError:
             adapter_result = AdapterResult(
                 outcome=AdapterOutcome.TIMEOUT,

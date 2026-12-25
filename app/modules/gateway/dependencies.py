@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NoReturn
 from uuid import uuid4
 
 from fastapi import Depends, Request
@@ -18,6 +19,8 @@ from app.core.exceptions import (
     RequestValidationError,
 )
 from app.core.logging import get_logger
+from app.core.rate_limit.dependencies import check_auth_failure_limit
+from app.core.rate_limit.policies import RateLimitScope
 from app.core.security import (
     parse_api_key_prefix,
     perform_dummy_key_check,
@@ -89,6 +92,11 @@ def resolve_correlation_id(request: Request) -> str:
     return validated
 
 
+def _fail_agent_auth(request: Request) -> NoReturn:
+    check_auth_failure_limit(scope=RateLimitScope.AUTH_FAILURE_AGENT, request=request)
+    raise AuthenticationError()
+
+
 def get_authenticated_agent(
     request: Request,
     db: Session = Depends(get_db),
@@ -101,16 +109,19 @@ def get_authenticated_agent(
     - If more than one candidate verifies (collision/ambiguity), authentication is rejected.
     - All invalid credential states return the exact same generic 401 message.
     """
-    raw_key = _extract_bearer_token(request.headers.getlist("authorization"))
+    try:
+        raw_key = _extract_bearer_token(request.headers.getlist("authorization"))
+    except AuthenticationError:
+        _fail_agent_auth(request)
     key_prefix = parse_api_key_prefix(raw_key)
     if key_prefix is None:
-        raise AuthenticationError()
+        _fail_agent_auth(request)
 
     pepper = get_settings().api_key_pepper.get_secret_value()
     candidates = _gateway_repo.find_api_keys_by_prefix(db, key_prefix)
     if not candidates:
         perform_dummy_key_check(raw_key, pepper)
-        raise AuthenticationError()
+        _fail_agent_auth(request)
 
     # Evaluate every candidate (no early break) to detect ambiguous prefix collisions safely.
     matched: list[AgentAPIKey] = []
@@ -124,7 +135,7 @@ def get_authenticated_agent(
             matched.append(candidate)
 
     if len(matched) == 0:
-        raise AuthenticationError()
+        _fail_agent_auth(request)
 
     if len(matched) > 1:
         logger.warning(
@@ -134,12 +145,12 @@ def get_authenticated_agent(
                 "correlation_id": get_correlation_id(request),
             },
         )
-        raise AuthenticationError()
+        _fail_agent_auth(request)
 
     api_key = matched[0]
     now = utc_now()
     if not api_key.is_active(at=now):
-        raise AuthenticationError()
+        _fail_agent_auth(request)
 
     agent = api_key.agent
     if agent.status != AgentStatus.ACTIVE.value:

@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.core.enums import ActionState
 from app.core.exceptions import RequestValidationError
+from app.core.rate_limit.dependencies import enforce_rate_limit
+from app.core.rate_limit.policies import RateLimitScope, is_sensitive_action_type
 from app.db.session import get_db
 from app.modules.gateway.dependencies import (
     AuthenticatedAgent,
@@ -45,6 +47,11 @@ def get_current_agent(
     correlation_id: str = Depends(resolve_correlation_id),
 ) -> AgentIdentityResponse:
     """Return safe public identity info for the authenticated agent and active API key."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     response.headers["X-Correlation-ID"] = correlation_id
     return AgentIdentityResponse(
         id=auth.agent.id,
@@ -72,6 +79,16 @@ def submit_action(
     db: Session = Depends(get_db),
 ) -> ActionResponse:
     """Submit an AI agent action request for intake (does not execute external systems)."""
+    submit_scope = (
+        RateLimitScope.AGENT_SENSITIVE_SUBMIT
+        if is_sensitive_action_type(payload.action_type)
+        else RateLimitScope.AGENT_SUBMIT
+    )
+    enforce_rate_limit(
+        scope=submit_scope,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     header_values = request.headers.getlist("idempotency-key")
     if len(header_values) > 1:
         raise RequestValidationError(
@@ -131,6 +148,11 @@ def get_action(
     db: Session = Depends(get_db),
 ) -> ActionDetailResponse:
     """Return a single action belonging to the authenticated agent (404 otherwise)."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     action = _gateway_service.get_action(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return ActionDetailResponse.model_validate(action)
@@ -153,6 +175,11 @@ def list_actions(
     db: Session = Depends(get_db),
 ) -> ActionListResponse:
     """List paginated actions owned strictly by the authenticated agent."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     if action_type is not None and not ACTION_TYPE_PATTERN.fullmatch(action_type):
         raise RequestValidationError(
             "action_type filter must match ^[a-z][a-z0-9._-]*$.",
