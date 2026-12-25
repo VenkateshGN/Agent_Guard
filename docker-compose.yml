@@ -22,17 +22,54 @@ services:
     image: redis:7-alpine
     container_name: agentguard-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --appendonly yes
+        fi
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
       - agentguard_redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping
+          else
+            redis-cli ping
+          fi
       interval: 5s
       timeout: 3s
       retries: 10
       start_period: 3s
+
+  worker:
+    profiles: ["worker"]
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: agentguard-worker
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - .:/app
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      WORKER_ENABLED: ${WORKER_ENABLED:-true}
+      DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-agentguard}:${POSTGRES_PASSWORD:-change_me_local_only}@postgres:5432/${POSTGRES_DB:-agentguard}}
+      REDIS_URL: ${WORKER_REDIS_URL:-redis://redis:6379/0}
+    command: ["uv", "run", "--frozen", "python", "-m", "app.workers.main"]
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   agentguard_postgres_data:

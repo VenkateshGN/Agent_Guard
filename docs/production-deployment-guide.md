@@ -1,0 +1,97 @@
+# AgentGuard — Production Deployment & Operations Guide
+
+## 1. Architecture Overview
+
+AgentGuard deploys as a modular monolith with four core runtime components:
+- **API (`Dockerfile.api`)** — FastAPI + Uvicorn (sync threadpool matching sync SQLAlchemy 2.0 + sync Redis).
+- **Worker (`Dockerfile.worker`)** — standalone PostgreSQL-backed durable scheduler (`python -m app.workers.main`).
+- **PostgreSQL 16** — sole source of truth for identity, policies, actions, approvals, executions, recovery decisions, audit events, and durable background jobs.
+- **Redis 7** — distributed rate limiting only (AOF optional; never used for durable execution or job state).
+- **Reverse Proxy (`deploy/nginx/agentguard.conf`)** — TLS termination, security headers, trusted-proxy forwarding header rewriting, `/metrics` internal-only guard, and optional `oauth2-proxy` BFF/PKCE hook.
+
+## 2. Deployment Topology
+
+Use `docker-compose.prod.yml` (internal-only network for PostgreSQL and Redis — zero public DB/Redis ports):
+
+```text
+Internet ──TLS 443──► Nginx (edge) ──► API (edge + internal) ──► PostgreSQL 16 (internal)
+                                              │
+                                              └──► Redis 7 (internal, rate limiting only)
+                                       Worker (internal) ──────► PostgreSQL 16 (internal)
+```
+
+```powershell
+docker compose -f docker-compose.prod.yml --env-file C:\secrets\agentguard.prod.env up -d --build
+```
+
+## 3. Environment Variable Reference
+
+See `.env.example` for full commented defaults. Required production variables:
+- `APP_ENV=production`
+- `DATABASE_URL`, `API_KEY_PEPPER` (≥ 32 chars)
+- `REDIS_URL` (`rediss://` TLS recommended), `REDIS_PASSWORD`
+- `REVIEWER_AUTH_MODE=oidc`, `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL`
+- `METRICS_ENABLED=true`, `METRICS_AUTH_TOKEN` (≥ 32 chars; required when enabled in prod)
+- `CORS_ALLOWED_ORIGINS` (explicit JSON allowlist; wildcard `*` rejected with `CORS_ALLOW_CREDENTIALS=true`)
+- `TRUSTED_PROXY_CIDRS` (e.g., `["10.0.0.0/8"]`; empty = ignore all forwarding headers)
+- `OTEL_ENABLED=true`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SAMPLE_RATIO` (`OTEL_CONSOLE_EXPORTER` rejected in prod)
+- `STRIPE_REFUND_ADAPTER_ENABLED=false` (Test Mode only in MVP; live `sk_live_`/`rk_live_` keys rejected at startup)
+
+## 4. OIDC Browser Authentication (BFF / PKCE Integration Contract)
+
+Backend JWT verification and RBAC are implemented in `app/core/oidc.py` and `app/core/rbac.py`. The React dashboard currently stores legacy reviewer credentials strictly in memory (zero `localStorage`, `sessionStorage`, or URL token storage).
+
+For production browser sessions, place **`oauth2-proxy`** (or an equivalent maintained BFF proxy) in front of the dashboard & API inside Nginx:
+1. Executes OAuth 2.0 Authorization Code Flow with **PKCE (`S256`)**, validating `state` and `nonce`.
+2. Stores OAuth access/refresh tokens exclusively on the server side.
+3. Issues `Secure; HttpOnly; SameSite=Lax` session cookies on the same origin.
+4. Enforces CSRF token header (`X-CSRF-Token`) on state-changing requests.
+5. Injects verified `Authorization: Bearer <jwt>` upstream to AgentGuard API; AgentGuard validates issuer, audience, expiry, signature, and maps `roles` claim to server-side RBAC permissions using verified JWT `sub` as `reviewer_id`.
+
+## 5. Logging, Redaction, Metrics & Distributed Tracing
+
+- **Logging (`app/core/logging.py`):** JSON logs in `staging`/`production` with `timestamp`, `level`, `service`, `environment`, `logger`, `correlation_id`, `trace_id`, `span_id`, `message`, `extra`, and `exception`.
+- **Redaction (`app/core/redaction.py`):** Shared defense-in-depth filter redacting `ag_`, `sk_`/`rk_`, `whsec_`, `Bearer`/`Basic`, JWTs, PostgreSQL/Redis URLs, and sensitive keys (`authorization`, `api_key`, `password`, `token`, `cookie`, `idempotency`, card fields). *Limitation:* regex/key redaction cannot catch every arbitrary secret format; callers must avoid passing raw credentials/payloads into logs or spans.
+- **Metrics (`app/core/metrics.py`):** Prometheus registry exposed via bearer-token-protected `GET /metrics` (`404` when disabled, `401` on invalid bearer token; blocked at Nginx edge). Low-cardinality labels only — never IDs, tokens, or idempotency keys.
+- **Worker metrics (`app/workers/metrics_server.py`):** Because API and worker run as separate processes with independent Python registries, each worker replica exposes its own bearer-token-protected `GET /metrics` endpoint (`WORKER_METRICS_ENABLED=true`, port `9101`, bound to the internal-only Docker network — never exposed publicly). Each poll cycle refreshes PostgreSQL-backed `agentguard_worker_jobs_by_status{status=...}` gauges alongside per-replica `agentguard_worker_heartbeat_unix_seconds` and job counters. Configure Prometheus with one target per API/worker replica (standard pull model with `instance` labels — replicas never overwrite one another).
+- **Tracing (`app/core/telemetry.py`):** OpenTelemetry OTLP HTTP exporter wrapped in `RedactingSpanExporter` (public `ReadableSpan` / `Event` / `Status` API — zero private SDK internals accessed), `ParentBased(TraceIdRatioBased)`, W3C `traceparent` extraction/injection, parameter-free SQLAlchemy query spans, and worker job spans. Redacts span attributes, nested values, exception event attributes, and status descriptions before export. Exporter failures never block requests, execution, verification, or reconciliation (dropped spans only).
+
+## 6. Health, Readiness & Worker Health
+
+- `GET /health` — liveness probe (always `200` if process responds; independent of DB/Redis).
+- `GET /ready` — readiness probe (`200` when PostgreSQL `SELECT 1` succeeds; `503` when DB unavailable). Reports advisory `redis` status without failing readiness during Redis outages so diagnosis/reconciliation remain reachable.
+- **Worker health:** `Dockerfile.worker` executes `python -c "from app.db.session import check_database_connection; ..."` plus structured heartbeat logs and `agentguard_worker_heartbeat_unix_seconds` / `agentguard_worker_jobs_by_status` Prometheus metrics.
+
+## 7. PostgreSQL Backup & Restore Workflow (PowerShell)
+
+**Proposed operational targets** *(targets, not guarantees)*: RPO `<= 15 minutes` (requires WAL archiving for PITR), RTO `<= 30 minutes`.
+Encrypt backups at rest (e.g., KMS/age/GPG) and restrict access to backup administrators only; retain daily backups 30 days and monthly snapshots 12 months. Never commit `.dump` files or include `.env`.
+
+Repeatable custom-format backup and isolated restore test:
+
+```powershell
+# 1. Create custom-format logical backup (no credentials printed)
+docker exec agentguard-postgres pg_dump -U agentguard -d agentguard -Fc -f /tmp/agentguard_backup.dump
+
+# 2. Restore into a separate temporary database (never overwrite active DB)
+docker exec agentguard-postgres createdb -U agentguard agentguard_restore_test
+docker exec agentguard-postgres pg_restore -U agentguard -d agentguard_restore_test --no-owner --no-privileges /tmp/agentguard_backup.dump
+
+# 3. Verify schema & Alembic revision
+docker exec agentguard-postgres psql -U agentguard -d agentguard_restore_test -c "\dt" -c "SELECT version_num FROM alembic_version;"
+
+# 4. Clean up temporary database and backup file
+docker exec agentguard-postgres dropdb -U agentguard agentguard_restore_test
+docker exec agentguard-postgres rm -f /tmp/agentguard_backup.dump
+```
+
+## 8. Redis Outage & Worker Recovery
+
+- **Redis outage:** Financial/execution writes (`agent_sensitive_submit`, `execution_execute`, `reviewer_approval`, `reviewer_recovery_execute`, `auth_failure_reviewer`) fail **closed (`503`)**. Investigation/resolution (`reconciliation`, `diagnosis_read`, `reviewer_verify`, `reviewer_recovery`, dashboard reads) remain **open**.
+- **Worker recovery:** Multiple workers claim safely via `FOR UPDATE SKIP LOCKED`. Crashed worker leases expire and are reclaimed by `WORKER_MAINTENANCE` with bumped `claim_generation`, fencing out stale workers. Exhausted/poison jobs move to `DEAD_LETTERED` without marking unresolved `Execution` rows `FAILED`.
+
+## 9. Rollback, Monitoring & Production Checklist
+
+- **Rollback:** Revert to previous pinned container image tag; apply Alembic downgrade only when safe (migrations `c4d9e8f1a2b3` and `d7f2a9c4b1e8` guard against dropping active data).
+- **Recommended alerts:** `agentguard_dependency_up{dependency="postgresql"} == 0`, Redis down > 2m, `UNKNOWN` execution count growing, `background_jobs` `DEAD_LETTERED > 0`, worker heartbeat age > `2 × lease_duration`, elevated `401`/`429`/`503` rates.
+- **Checklist:** TLS certs mounted · `REVIEWER_AUTH_MODE=oidc` · `METRICS_AUTH_TOKEN` set · `TRUSTED_PROXY_CIDRS` pinned · `CORS_ALLOWED_ORIGINS` explicit · `REDIS_PASSWORD` + `rediss://` enabled · backup/restore drill passed · Stripe live keys banned · non-root container UID `10001` verified.
