@@ -127,3 +127,24 @@ class RiskLevel(StrEnum):
     MEDIUM = "MEDIUM"
     HIGH = "HIGH"
     CRITICAL = "CRITICAL"
+
+
+class BackgroundJobType(StrEnum):
+    """Closed allowlist of durable PostgreSQL-backed background job types (Step 7F)."""
+
+    STALE_EXECUTION_SCAN = "STALE_EXECUTION_SCAN"
+    UNKNOWN_EXECUTION_RECONCILIATION = "UNKNOWN_EXECUTION_RECONCILIATION"
+    APPROVAL_EXPIRATION = "APPROVAL_EXPIRATION"
+    WAIT_RECOVERY = "WAIT_RECOVERY"
+    WORKER_MAINTENANCE = "WORKER_MAINTENANCE"
+
+
+class BackgroundJobStatus(StrEnum):
+    """Explicit lifecycle states for a durable background job (Step 7F)."""
+
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    RETRY_WAIT = "RETRY_WAIT"
+    COMPLETED = "COMPLETED"
+    DEAD_LETTERED = "DEAD_LETTERED"
+    CANCELLED = "CANCELLED"

@@ -19,7 +19,7 @@ from app.db.base import (
 
 
 def test_naming_convention_and_model_registry_are_initialized() -> None:
-    """Base metadata uses deterministic naming conventions and exports all 11 core models."""
+    """Base metadata uses deterministic naming conventions and exports all 12 core models."""
     assert Base.metadata.naming_convention == NAMING_CONVENTION
     assert set(models.__all__) == {
         "ActionRequest",
@@ -28,6 +28,7 @@ def test_naming_convention_and_model_registry_are_initialized() -> None:
         "AgentPermission",
         "Approval",
         "AuditEvent",
+        "BackgroundJob",
         "Execution",
         "ExecutionAttempt",
         "Policy",
@@ -46,6 +47,7 @@ def test_naming_convention_and_model_registry_are_initialized() -> None:
         "execution_attempts",
         "recovery_decisions",
         "audit_events",
+        "background_jobs",
     }
 
 

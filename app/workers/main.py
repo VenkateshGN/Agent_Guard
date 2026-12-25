@@ -1,0 +1,78 @@
+"""Standalone entry point for the AgentGuard background worker process.
+
+Usage: ``uv run python -m app.workers.main``
+Completely independent from the FastAPI request lifecycle.
+"""
+
+from __future__ import annotations
+
+import signal
+import sys
+
+from app.core.config import get_settings
+from app.core.logging import configure_logging, get_logger
+from app.core.rate_limit.redis_client import reset_redis_client
+from app.core.telemetry import (
+    configure_telemetry,
+    instrument_sqlalchemy_engine,
+    shutdown_telemetry,
+)
+from app.db.session import dispose_engine, get_engine, get_session_factory
+from app.workers.metrics_server import WorkerMetricsServer
+from app.workers.runner import WorkerRunner
+
+logger = get_logger(__name__)
+
+
+def main() -> int:
+    settings = get_settings()
+    configure_logging(
+        log_level=settings.log_level,
+        app_env=settings.app_env,
+        service_name=f"{settings.otel_service_name}-worker",
+    )
+    configure_telemetry(settings)
+    if settings.otel_enabled:
+        instrument_sqlalchemy_engine(get_engine())
+
+    metrics_server: WorkerMetricsServer | None = None
+    if settings.worker_metrics_enabled:
+        metrics_server = WorkerMetricsServer(
+            host=settings.worker_metrics_host,
+            port=settings.worker_metrics_port,
+            auth_token=(
+                settings.metrics_auth_token.get_secret_value()
+                if settings.metrics_auth_token is not None
+                else None
+            ),
+        )
+        metrics_server.start()
+
+    runner = WorkerRunner(settings=settings, session_factory=get_session_factory())
+
+    def _handle_shutdown(signum: int, _frame: object) -> None:
+        logger.info(
+            "Received shutdown signal %s; draining active jobs",
+            signum,
+            extra={"worker_id": runner.worker_id},
+        )
+        runner.request_stop()
+
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, _handle_shutdown)
+
+    try:
+        runner.run_forever()
+    finally:
+        if metrics_server is not None:
+            metrics_server.stop()
+        shutdown_telemetry()
+        reset_redis_client()
+        dispose_engine()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

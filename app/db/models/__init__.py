@@ -9,6 +9,7 @@ from app.db.models.agent_api_key import AgentAPIKey
 from app.db.models.agent_permission import AgentPermission
 from app.db.models.approval import Approval
 from app.db.models.audit_event import AuditEvent
+from app.db.models.background_job import BackgroundJob
 from app.db.models.execution import Execution
 from app.db.models.execution_attempt import ExecutionAttempt
 from app.db.models.policy import Policy
@@ -22,6 +23,7 @@ __all__ = [
     "AgentPermission",
     "Approval",
     "AuditEvent",
+    "BackgroundJob",
     "Execution",
     "ExecutionAttempt",
     "Policy",

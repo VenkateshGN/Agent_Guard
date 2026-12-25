@@ -108,7 +108,7 @@ def mig_env() -> Generator[list[UUID], None, None]:
         yield agent_ids
     finally:
         _cleanup_agents(agent_ids)
-        command.upgrade(_alembic_cfg(), _HEAD_REV)
+        command.upgrade(_alembic_cfg(), "head")
 
 
 def test_migration_0004_constraints_and_active_uniqueness(mig_env: list[UUID]) -> None:
