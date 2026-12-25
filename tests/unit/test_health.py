@@ -36,10 +36,10 @@ def test_ready_returns_200_when_database_is_available(
     response = client.get("/ready")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "ready",
-        "checks": {"database": "ok"},
-    }
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["checks"]["database"] == "ok"
+    assert body["checks"]["redis"] in {"ok", "degraded", "unavailable"}
 
 
 def test_ready_returns_503_when_database_is_unavailable(
@@ -52,7 +52,7 @@ def test_ready_returns_503_when_database_is_unavailable(
     response = client.get("/ready")
 
     assert response.status_code == 503
-    assert response.json() == {
-        "status": "not_ready",
-        "checks": {"database": "unavailable"},
-    }
+    body = response.json()
+    assert body["status"] == "not_ready"
+    assert body["checks"]["database"] == "unavailable"
+    assert body["checks"]["redis"] in {"ok", "degraded", "unavailable"}

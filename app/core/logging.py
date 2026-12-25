@@ -1,4 +1,4 @@
-"""Structured logging configuration for AgentGuard."""
+"""Structured logging configuration with global secret redaction and trace context."""
 
 import json
 import logging
@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.config import AppEnv, LogLevel
+from app.core.redaction import SecretRedactionFilter, redact_string, redact_value
 
 _RESERVED_RECORD_ATTRS = frozenset(
     {
@@ -36,35 +37,62 @@ _RESERVED_RECORD_ATTRS = frozenset(
     }
 )
 
+_service_name = "AgentGuard"
+_app_env = "development"
+
 
 class JsonLogFormatter(logging.Formatter):
-    """Render log records as single-line JSON for staging/production log aggregators."""
+    """Render log records as single-line redacted JSON with correlation and trace IDs."""
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
+            "service": _service_name,
+            "environment": _app_env,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redact_string(record.getMessage()),
         }
+        try:
+            from app.core.telemetry import current_trace_fields
+
+            trace_fields = current_trace_fields()
+            if trace_fields:
+                payload.update(trace_fields)
+        except Exception:  # noqa: BLE001 — telemetry must never break logging
+            pass
+
         extras = {
-            key: value
+            key: redact_value(value, key=key)
             for key, value in record.__dict__.items()
             if key not in _RESERVED_RECORD_ATTRS and not key.startswith("_")
         }
         if extras:
-            payload["extra"] = extras
+            if "correlation_id" in extras:
+                payload["correlation_id"] = extras.pop("correlation_id")
+            if extras:
+                payload["extra"] = extras
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = redact_string(self.formatException(record.exc_info))
         return json.dumps(payload, default=str)
 
 
-def configure_logging(log_level: LogLevel, app_env: AppEnv) -> None:
-    """Configure root logging cleanly without adding duplicate handlers."""
+def configure_logging(
+    log_level: LogLevel,
+    app_env: AppEnv,
+    *,
+    service_name: str = "AgentGuard",
+) -> None:
+    """Configure root logging cleanly with global secret redaction and no duplicate handlers."""
+    global _service_name, _app_env
+    _service_name = service_name
+    _app_env = app_env
+
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
 
     handler = logging.StreamHandler(sys.stdout)
+    handler.addFilter(SecretRedactionFilter())
     if app_env in ("staging", "production"):
         handler.setFormatter(JsonLogFormatter())
     else:
@@ -75,11 +103,9 @@ def configure_logging(log_level: LogLevel, app_env: AppEnv) -> None:
             )
         )
 
-    # Replace existing root handlers to keep repeated startup calls idempotent.
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
 
-    # Avoid overly noisy SQLAlchemy/httpx internals unless explicitly debugging.
     if log_level != "DEBUG":
         logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 
