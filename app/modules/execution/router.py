@@ -12,6 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.rate_limit.dependencies import enforce_rate_limit
 from app.core.rate_limit.policies import RateLimitScope
 from app.core.rbac import Permission
@@ -20,6 +21,7 @@ from app.modules.approvals.dependencies import (
     AuthenticatedReviewer,
     require_permission,
 )
+from app.modules.execution.adapters.registry import build_adapter_registry
 from app.modules.execution.reconciliation import (
     DEFAULT_RECONCILE_SWEEP_LIMIT,
     MAX_RECONCILE_SWEEP_LIMIT,
@@ -53,10 +55,45 @@ from app.modules.gateway.dependencies import (
 
 router = APIRouter(prefix="/api/v1", tags=["Execution"])
 
-_execution_service = ExecutionService()
-_verification_service = OutcomeVerificationService()
-_stale_detector = StaleAttemptDetector()
-_reconciliation_service = ReconciliationService()
+# Optional module-level overrides (used by tests); defaults resolve dynamically from settings
+# via ``build_adapter_registry(get_settings())`` so API and worker always share identical adapters.
+_execution_service: ExecutionService | None = None
+_verification_service: OutcomeVerificationService | None = None
+_stale_detector: StaleAttemptDetector | None = None
+_reconciliation_service: ReconciliationService | None = None
+
+
+def _get_execution_service() -> ExecutionService:
+    if _execution_service is not None:
+        return _execution_service
+    settings = get_settings()
+    return ExecutionService(adapter_registry=build_adapter_registry(settings), settings=settings)
+
+
+def _get_verification_service() -> OutcomeVerificationService:
+    if _verification_service is not None:
+        return _verification_service
+    settings = get_settings()
+    return OutcomeVerificationService(
+        adapter_registry=build_adapter_registry(settings),
+        settings=settings,
+    )
+
+
+def _get_stale_detector() -> StaleAttemptDetector:
+    if _stale_detector is not None:
+        return _stale_detector
+    return StaleAttemptDetector(settings=get_settings())
+
+
+def _get_reconciliation_service() -> ReconciliationService:
+    if _reconciliation_service is not None:
+        return _reconciliation_service
+    settings = get_settings()
+    return ReconciliationService(
+        adapter_registry=build_adapter_registry(settings),
+        settings=settings,
+    )
 
 
 @router.post(
@@ -77,7 +114,7 @@ def execute_action(
         identity=f"agent:{auth.agent.id}",
         response=response,
     )
-    outcome = _execution_service.execute_action(db, agent=auth.agent, action_id=action_id)
+    outcome = _get_execution_service().execute_action(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = outcome.response.correlation_id
     if outcome.is_replay:
         response.headers["Idempotent-Replay"] = "true"
@@ -97,7 +134,7 @@ def get_execution(
     db: Session = Depends(get_db),
 ) -> ExecutionResponse:
     """Retrieve the single logical Execution for an owning agent's action."""
-    result = _execution_service.get_execution(db, agent=auth.agent, action_id=action_id)
+    result = _get_execution_service().get_execution(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = result.correlation_id
     return result
 
@@ -115,7 +152,7 @@ def list_execution_attempts(
     db: Session = Depends(get_db),
 ) -> ExecutionAttemptListResponse:
     """List immutable ExecutionAttempt records for an owning agent's action."""
-    result = _execution_service.list_attempts(db, agent=auth.agent, action_id=action_id)
+    result = _get_execution_service().list_attempts(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return result
 
@@ -134,7 +171,7 @@ def list_executions(
     db: Session = Depends(get_db),
 ) -> ExecutionListResponse:
     """List paginated logical Executions owned by the authenticated agent."""
-    result = _execution_service.list_executions(
+    result = _get_execution_service().list_executions(
         db,
         agent=auth.agent,
         limit=limit,
@@ -167,7 +204,7 @@ def sweep_stale_executions(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    return _stale_detector.sweep_stale(db, limit=limit)
+    return _get_stale_detector().sweep_stale(db, limit=limit)
 
 
 @router.post(
@@ -188,7 +225,7 @@ def reconcile_unknown_executions(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    return _reconciliation_service.reconcile_unknown(db, limit=limit)
+    return _get_reconciliation_service().reconcile_unknown(db, limit=limit)
 
 
 @router.post(
@@ -209,7 +246,7 @@ def verify_execution(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    return _verification_service.verify_execution(db, execution_id=execution_id)
+    return _get_verification_service().verify_execution(db, execution_id=execution_id)
 
 
 @router.post(
@@ -230,4 +267,4 @@ def reconcile_execution(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    return _reconciliation_service.reconcile_execution(db, execution_id=execution_id)
+    return _get_reconciliation_service().reconcile_execution(db, execution_id=execution_id)

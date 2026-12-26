@@ -28,6 +28,7 @@ from app.modules.approvals.dependencies import (
     is_agent_api_key_token,
     require_permission,
 )
+from app.modules.execution.adapters.registry import build_adapter_registry
 from app.modules.gateway.dependencies import (
     AuthenticatedAgent,
     get_authenticated_agent,
@@ -44,7 +45,20 @@ from app.modules.recovery.service import RecoveryDecisionService
 
 router = APIRouter(prefix="/api/v1", tags=["Recovery"])
 
-_recovery_service = RecoveryDecisionService()
+# Optional module-level override (used by tests); default resolves dynamically from settings
+# via ``build_adapter_registry(get_settings())`` so API and worker always share identical adapters.
+_recovery_service: RecoveryDecisionService | None = None
+
+
+def _get_recovery_service() -> RecoveryDecisionService:
+    if _recovery_service is not None:
+        return _recovery_service
+    settings = get_settings()
+    return RecoveryDecisionService(
+        adapter_registry=build_adapter_registry(settings),
+        settings=settings,
+    )
+
 
 _NON_SIDE_EFFECT_ACTIONS = frozenset(
     {
@@ -59,7 +73,7 @@ _NON_SIDE_EFFECT_ACTIONS = frozenset(
 
 def _resolve_approve_rate_limit_scope(db: Session, decision_id: UUID) -> RateLimitScope:
     """Fail closed when approving RETRY (or unknown/missing) decisions; keep RECONCILE open."""
-    action = _recovery_service.get_decision_recovery_action(db, decision_id=decision_id)
+    action = _get_recovery_service().get_decision_recovery_action(db, decision_id=decision_id)
     if action in _NON_SIDE_EFFECT_ACTIONS:
         return RateLimitScope.REVIEWER_RECOVERY
     return RateLimitScope.REVIEWER_APPROVAL
@@ -67,7 +81,7 @@ def _resolve_approve_rate_limit_scope(db: Session, decision_id: UUID) -> RateLim
 
 def _resolve_execute_rate_limit_scope(db: Session, decision_id: UUID) -> RateLimitScope:
     """Keep RECONCILE/non-side-effect decisions open; fail closed on RETRY or unknown."""
-    action = _recovery_service.get_decision_recovery_action(db, decision_id=decision_id)
+    action = _get_recovery_service().get_decision_recovery_action(db, decision_id=decision_id)
     if action == RecoveryAction.RECONCILE.value:
         return RateLimitScope.RECONCILIATION
     if action in _NON_SIDE_EFFECT_ACTIONS:
@@ -94,7 +108,7 @@ def create_recovery_decision(
         identity=f"agent:{auth.agent.id}",
         response=response,
     )
-    result = _recovery_service.create_decision(
+    result = _get_recovery_service().create_decision(
         db,
         agent=auth.agent,
         execution_id=execution_id,
@@ -139,7 +153,7 @@ def list_recovery_decisions(
         assert token is not None
         if is_agent_api_key_token(token) or mode == "legacy_shared_key":
             auth = get_authenticated_agent(request=request, db=db)
-            result = _recovery_service.list_decisions_for_agent(
+            result = _get_recovery_service().list_decisions_for_agent(
                 db,
                 agent=auth.agent,
                 execution_id=execution_id,
@@ -151,7 +165,9 @@ def list_recovery_decisions(
                     "Insufficient role permissions for this operation.",
                     code="INSUFFICIENT_ROLE",
                 )
-            result = _recovery_service.list_decisions_for_reviewer(db, execution_id=execution_id)
+            result = _get_recovery_service().list_decisions_for_reviewer(
+                db, execution_id=execution_id
+            )
     elif has_rev:
         reviewer = get_authenticated_reviewer(request)
         if not has_permission(reviewer.roles, Permission.RECOVERY_READ):
@@ -159,7 +175,7 @@ def list_recovery_decisions(
                 "Insufficient role permissions for this operation.",
                 code="INSUFFICIENT_ROLE",
             )
-        result = _recovery_service.list_decisions_for_reviewer(db, execution_id=execution_id)
+        result = _get_recovery_service().list_decisions_for_reviewer(db, execution_id=execution_id)
     else:
         raise AuthenticationError(
             "Authentication credentials are required.",
@@ -204,7 +220,7 @@ def get_recovery_decision(
         assert token is not None
         if is_agent_api_key_token(token) or mode == "legacy_shared_key":
             auth = get_authenticated_agent(request=request, db=db)
-            result = _recovery_service.get_decision_for_agent(
+            result = _get_recovery_service().get_decision_for_agent(
                 db,
                 agent=auth.agent,
                 decision_id=decision_id,
@@ -216,7 +232,7 @@ def get_recovery_decision(
                     "Insufficient role permissions for this operation.",
                     code="INSUFFICIENT_ROLE",
                 )
-            result = _recovery_service.get_decision_for_reviewer(db, decision_id=decision_id)
+            result = _get_recovery_service().get_decision_for_reviewer(db, decision_id=decision_id)
     elif has_rev:
         reviewer = get_authenticated_reviewer(request)
         if not has_permission(reviewer.roles, Permission.RECOVERY_READ):
@@ -224,7 +240,7 @@ def get_recovery_decision(
                 "Insufficient role permissions for this operation.",
                 code="INSUFFICIENT_ROLE",
             )
-        result = _recovery_service.get_decision_for_reviewer(db, decision_id=decision_id)
+        result = _get_recovery_service().get_decision_for_reviewer(db, decision_id=decision_id)
     else:
         raise AuthenticationError(
             "Authentication credentials are required.",
@@ -253,7 +269,9 @@ def approve_recovery_decision(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    result = _recovery_service.approve_decision(db, reviewer=reviewer, decision_id=decision_id)
+    result = _get_recovery_service().approve_decision(
+        db, reviewer=reviewer, decision_id=decision_id
+    )
     response.headers["X-Correlation-ID"] = correlation_id
     return result
 
@@ -277,7 +295,7 @@ def deny_recovery_decision(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    result = _recovery_service.deny_decision(db, reviewer=reviewer, decision_id=decision_id)
+    result = _get_recovery_service().deny_decision(db, reviewer=reviewer, decision_id=decision_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return result
 
@@ -301,7 +319,7 @@ def cancel_recovery_decision(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    result = _recovery_service.cancel_decision(db, reviewer=reviewer, decision_id=decision_id)
+    result = _get_recovery_service().cancel_decision(db, reviewer=reviewer, decision_id=decision_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return result
 
@@ -324,6 +342,8 @@ def execute_recovery_decision(
         identity=f"reviewer:{reviewer.reviewer_id}",
         response=response,
     )
-    result = _recovery_service.execute_decision(db, reviewer=reviewer, decision_id=decision_id)
+    result = _get_recovery_service().execute_decision(
+        db, reviewer=reviewer, decision_id=decision_id
+    )
     response.headers["X-Correlation-ID"] = correlation_id
     return result
