@@ -318,3 +318,41 @@ def latest_reconciliation_event_type(audit_events: Sequence[AuditEvent]) -> str 
         return None
     relevant.sort(key=lambda ev: (ev.created_at, str(ev.id)))
     return relevant[-1].event_type
+
+
+def latest_reconciliation_event_for_attempt(
+    audit_events: Sequence[AuditEvent],
+    attempt: object | None,
+) -> str | None:
+    """Return the latest reconciliation outcome explicitly bound to ``attempt.id``.
+
+    Fails closed (returns ``None``) for legacy events lacking ``reconciled_attempt_id`` so
+    stale evidence from an earlier attempt can never authorize retry on a newer attempt.
+    """
+    if attempt is None:
+        return None
+    attempt_id = str(getattr(attempt, "id", ""))
+    if not attempt_id:
+        return None
+    relevant = [
+        ev
+        for ev in audit_events
+        if ev.event_type in _RECONCILIATION_OUTCOME_EVENTS
+        and isinstance(ev.event_data, dict)
+        and ev.event_data.get("reconciled_attempt_id") == attempt_id
+    ]
+    if not relevant:
+        return None
+    relevant.sort(key=lambda ev: (ev.created_at, str(ev.id)))
+    return relevant[-1].event_type
+
+
+def reconciled_failed_attempt_ids(audit_events: Sequence[AuditEvent]) -> set[str]:
+    """Return execution attempt IDs explicitly confirmed FAILED by reconciliation."""
+    confirmed: set[str] = set()
+    for ev in audit_events:
+        if ev.event_type == "execution.reconciled_failed" and isinstance(ev.event_data, dict):
+            raw_id = ev.event_data.get("reconciled_attempt_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                confirmed.add(raw_id.strip())
+    return confirmed

@@ -12,7 +12,10 @@ from app.db.models.execution_attempt import ExecutionAttempt
 from app.modules.diagnosis.schemas import DiagnosisResult, FailureCategory, FailureCertainty
 from app.modules.execution.adapters.base import AdapterCapabilities
 from app.modules.recovery.schemas import AdapterCapabilityAssessment, EligibilityReason
-from app.modules.recovery.strategies import latest_reconciliation_event_type
+from app.modules.recovery.strategies import (
+    latest_reconciliation_event_for_attempt,
+    reconciled_failed_attempt_ids,
+)
 
 _AMBIGUOUS_PRIOR_STATUSES = frozenset(
     {
@@ -108,7 +111,8 @@ def evaluate_strategy_eligibility(
     latest_attempt = ordered[-1] if ordered else None
     prior_attempts = ordered[:-1] if len(ordered) > 1 else []
     attempt_count = len(ordered)
-    latest_recon = latest_reconciliation_event_type(audit_events)
+    latest_recon = latest_reconciliation_event_for_attempt(audit_events, latest_attempt)
+    confirmed_failed_ids = reconciled_failed_attempt_ids(audit_events)
 
     if diagnosis.execution_id != execution.id or diagnosis.action_id != execution.action_id:
         return StrategyEvaluation(
@@ -207,9 +211,8 @@ def evaluate_strategy_eligibility(
         ):
             # Prior unresolved ambiguous attempt blocks retry even if latest is FAILED.
             if any(
-                att.status in _AMBIGUOUS_PRIOR_STATUSES
+                att.status in _AMBIGUOUS_PRIOR_STATUSES and str(att.id) not in confirmed_failed_ids
                 for att in prior_attempts
-                if latest_recon != "execution.reconciled_failed"
             ):
                 return StrategyEvaluation(
                     eligible=False,

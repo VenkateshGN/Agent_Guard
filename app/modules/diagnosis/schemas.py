@@ -76,6 +76,7 @@ class PriorAttemptSummary(BaseModel):
     status: str
     error_type: str | None = None
     has_external_reference: bool = False
+    reconciled_failed: bool = False
 
 
 class SanitizedFailureEvidence(BaseModel):

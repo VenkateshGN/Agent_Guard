@@ -783,7 +783,7 @@ def test_scenario_g_and_h_duplicates_and_concurrent_execution_race(
         # Second simultaneous execute_decision MUST fail closed while Attempt 2 is STARTED.
         with get_session_factory()() as sx2, pytest.raises(ConflictError) as exc_info:
             rec_svc.execute_decision(sx2, reviewer=_REV, decision_id=dec_id)
-        assert exc_info.value.code == "EXECUTION_NOT_RETRYABLE"
+        assert exc_info.value.code == "RECOVERY_DECISION_ALREADY_ATTEMPTED"
         release.set()
         res = future.result(timeout=5.0)
 

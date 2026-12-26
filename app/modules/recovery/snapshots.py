@@ -13,7 +13,7 @@ from app.db.models.execution_attempt import ExecutionAttempt
 from app.modules.diagnosis.schemas import DiagnosisResult, FailureCategory, FailureCertainty
 from app.modules.execution.adapters.base import AdapterCapabilities
 from app.modules.recovery.schemas import RecoveryEligibilityResult
-from app.modules.recovery.strategies import latest_reconciliation_event_type
+from app.modules.recovery.strategies import latest_reconciliation_event_for_attempt
 
 ELIGIBILITY_SNAPSHOT_VERSION = 1
 
@@ -28,8 +28,10 @@ def select_proposed_recovery_action(
     max_retry_attempts: int,
 ) -> RecoveryAction:
     """Deterministically propose a RecoveryAction from diagnosis, state, and capabilities."""
-    attempt_count = len(attempts)
-    latest_recon = latest_reconciliation_event_type(audit_events)
+    ordered = sorted(attempts, key=lambda item: (item.attempt_number, str(item.id)))
+    attempt_count = len(ordered)
+    latest_attempt = ordered[-1] if ordered else None
+    latest_recon = latest_reconciliation_event_for_attempt(audit_events, latest_attempt)
 
     if (
         diagnosis.category is FailureCategory.VERIFICATION_DISCREPANCY

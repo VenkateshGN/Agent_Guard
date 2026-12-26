@@ -157,17 +157,28 @@ def _seed_exec(
     )
     session.add(execution)
     session.flush()
-    session.add(
-        ExecutionAttempt(
-            execution_id=execution.id,
-            attempt_number=1,
-            status=attempt_status.value,
-            started_at=now - timedelta(seconds=20),
-            completed_at=now - timedelta(seconds=10),
-            error_type=error_type,
-        )
+    attempt = ExecutionAttempt(
+        execution_id=execution.id,
+        attempt_number=1,
+        status=attempt_status.value,
+        started_at=now - timedelta(seconds=20),
+        completed_at=now - timedelta(seconds=10),
+        error_type=error_type,
     )
+    session.add(attempt)
+    session.flush()
     for ev_type in extra_audits:
+        event_data = (
+            {"reconciled_attempt_id": str(attempt.id)}
+            if ev_type
+            in (
+                "execution.reconciled_succeeded",
+                "execution.reconciled_failed",
+                "execution.reconciliation_absent",
+                "execution.reconciliation_indeterminate",
+            )
+            else {}
+        )
         session.add(
             AuditEvent(
                 action_id=action.id,
@@ -177,7 +188,7 @@ def _seed_exec(
                 actor_type=AuditActorType.SYSTEM.value,
                 actor_id="seed",
                 description=ev_type,
-                event_data={},
+                event_data=event_data,
                 correlation_id=action.correlation_id,
             )
         )

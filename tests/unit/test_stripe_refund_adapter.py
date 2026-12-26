@@ -364,3 +364,25 @@ def test_live_stripe_test_mode_lookup_only() -> None:
         external_reference="re_nonexistent_smoke_000",
     )
     assert outcome is ReconciliationOutcome.INDETERMINATE
+
+
+def test_execute_pending_returns_unknown_with_external_reference() -> None:
+    """M-05: pending Stripe refunds MUST NOT be classified as SUCCEEDED/COMPLETED."""
+    adapter = _mock_adapter(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "id": "re_3PendingRefund123",
+                "status": "pending",
+                "amount": 1500,
+                "currency": "usd",
+                "metadata": {"agentguard_order_id": "ord-1001"},
+            },
+        )
+    )
+    res = adapter.execute(_cmd())
+    assert res.outcome is AdapterOutcome.UNKNOWN
+    assert res.external_reference == "re_3PendingRefund123"
+    assert res.error_type == "StripeRefundPending"
+    assert res.response_metadata["stripe_status"] == "pending"
+    assert res.result_summary["stripe_status"] == "pending"

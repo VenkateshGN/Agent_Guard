@@ -325,11 +325,22 @@ class StripeRefundTestAdapter:
                 "amount": refund.get("amount"),
                 "currency": refund.get("currency"),
             }
-            if refund_status in ("succeeded", "pending"):
+            if refund_status == "succeeded":
                 return AdapterResult(
                     outcome=AdapterOutcome.SUCCEEDED,
                     external_reference=refund_id,
                     result_summary=summary,
+                    response_metadata={"http_status": status_code, "stripe_status": refund_status},
+                )
+            if refund_status == "pending":
+                return AdapterResult(
+                    outcome=AdapterOutcome.UNKNOWN,
+                    external_reference=refund_id,
+                    result_summary=summary,
+                    error_type="StripeRefundPending",
+                    error_message=(
+                        "Stripe created the refund with status 'pending'; awaiting settlement."
+                    ),
                     response_metadata={"http_status": status_code, "stripe_status": refund_status},
                 )
             return AdapterResult(

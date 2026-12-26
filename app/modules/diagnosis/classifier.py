@@ -146,14 +146,11 @@ def _has_contradictory_evidence_for_failed(evidence: SanitizedFailureEvidence) -
     if evidence.http_status is not None and 500 <= evidence.http_status <= 599:
         return True
     # Any prior SUCCEEDED or unresolved ambiguous attempt prevents CONFIRMED_NO_SIDE_EFFECT
-    # unless reconciliation explicitly confirmed FAILED.
+    # unless reconciliation explicitly confirmed FAILED for THAT specific attempt.
     for prior in evidence.prior_attempts:
         if prior.status == ExecutionAttemptStatus.SUCCEEDED.value:
             return True
-        if (
-            prior.status in _AMBIGUOUS_PRIOR_STATUSES
-            and evidence.latest_reconciliation_event != "execution.reconciled_failed"
-        ):
+        if prior.status in _AMBIGUOUS_PRIOR_STATUSES and not prior.reconciled_failed:
             return True
         if (
             prior.error_type
@@ -162,7 +159,7 @@ def _has_contradictory_evidence_for_failed(evidence: SanitizedFailureEvidence) -
                 | AMBIGUOUS_CONNECTION_ERROR_TYPES
                 | AMBIGUOUS_PROVIDER_ERROR_TYPES
             )
-            and evidence.latest_reconciliation_event != "execution.reconciled_failed"
+            and not prior.reconciled_failed
         ):
             return True
     return False

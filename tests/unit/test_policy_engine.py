@@ -623,3 +623,94 @@ def test_policy_repository_is_read_only_and_scopes_by_agent() -> None:
     assert "agent_permissions.agent_id" in compiled
     assert "agent_permissions.is_active IS true" in compiled
     assert "policies.status" in compiled
+
+
+def test_deny_policy_allowed_targets_and_precedence() -> None:
+    """M-01: DENY with allowed_targets blocks targets outside the allowlist and missing targets."""
+    deny_non_sandbox = FakePolicy(
+        name="deny-non-sandbox",
+        action_type="data.export",
+        effect=PolicyEffect.DENY.value,
+        priority=1,
+        rules={"allowed_targets": ["sandbox"]},
+    )
+    allow_all = FakePolicy(
+        name="allow-export",
+        action_type="data.export",
+        effect=PolicyEffect.ALLOW.value,
+        priority=50,
+    )
+    require_approval = FakePolicy(
+        name="approve-export",
+        action_type="data.export",
+        effect=PolicyEffect.REQUIRE_APPROVAL.value,
+        priority=25,
+    )
+
+    # Target inside allowed_targets is exempt from the DENY policy -> ALLOW wins.
+    res_sandbox = _eval(
+        [deny_non_sandbox, allow_all],
+        action_type="data.export",
+        payload={"target": "sandbox"},
+    )
+    assert res_sandbox.final_effect is PolicyEffect.ALLOW
+    assert res_sandbox.winning_policy_name == "allow-export"
+
+    # Target outside allowed_targets matches DENY -> blocked despite lower-priority ALLOW.
+    res_prod = _eval(
+        [deny_non_sandbox, allow_all],
+        action_type="data.export",
+        payload={"target": "production"},
+    )
+    assert res_prod.final_effect is PolicyEffect.DENY
+    assert res_prod.winning_policy_name == "deny-non-sandbox"
+
+    # Missing or blank target on DENY(allowed_targets=...) fails closed to DENY.
+    res_missing = _eval([deny_non_sandbox, allow_all], action_type="data.export", payload={})
+    assert res_missing.final_effect is PolicyEffect.DENY
+    assert any(
+        r.reason_code == "MISSING_TARGET_FOR_DENY_CONDITION" for r in res_missing.matched_policies
+    )
+    res_blank = _eval(
+        [deny_non_sandbox, allow_all],
+        action_type="data.export",
+        payload={"target": "   "},
+    )
+    assert res_blank.final_effect is PolicyEffect.DENY
+
+    # Explicit denied_targets overrides allowed_targets on the same DENY policy.
+    deny_both = FakePolicy(
+        name="deny-explicit-override",
+        action_type="data.export",
+        effect=PolicyEffect.DENY.value,
+        priority=1,
+        rules={"allowed_targets": ["sandbox"], "denied_targets": ["sandbox"]},
+    )
+    res_override = _eval(
+        [deny_both, allow_all], action_type="data.export", payload={"target": "sandbox"}
+    )
+    assert res_override.final_effect is PolicyEffect.DENY
+    assert res_override.winning_policy_name == "deny-explicit-override"
+
+    # Default-deny remains unchanged when only DENY exists and target is allowed.
+    res_default_deny = _eval(
+        [deny_non_sandbox],
+        action_type="data.export",
+        payload={"target": "sandbox"},
+    )
+    assert res_default_deny.final_effect is PolicyEffect.DENY
+    assert res_default_deny.reason_code == "NO_MATCHING_ALLOW_POLICY"
+
+    # DENY > REQUIRE_APPROVAL > ALLOW precedence remains intact.
+    res_precedence = _eval(
+        [deny_non_sandbox, require_approval, allow_all],
+        action_type="data.export",
+        payload={"target": "production"},
+    )
+    assert res_precedence.final_effect is PolicyEffect.DENY
+    res_approval = _eval(
+        [deny_non_sandbox, require_approval, allow_all],
+        action_type="data.export",
+        payload={"target": "sandbox"},
+    )
+    assert res_approval.final_effect is PolicyEffect.REQUIRE_APPROVAL

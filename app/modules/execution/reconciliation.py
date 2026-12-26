@@ -351,6 +351,18 @@ class ReconciliationService:
 
         claim_token = uuid4().hex
         attempt_number = attempt_count + 1
+        locked_attempts = self._repo.lock_attempts_for_update(session, execution_id=execution.id)
+        latest_exec_attempt = locked_attempts[-1] if locked_attempts else None
+        reconciled_attempt_id = str(latest_exec_attempt.id) if latest_exec_attempt else None
+        reconciled_attempt_number = (
+            latest_exec_attempt.attempt_number if latest_exec_attempt else None
+        )
+        attempt_binding: dict[str, object] = {}
+        if reconciled_attempt_id is not None and reconciled_attempt_number is not None:
+            attempt_binding = {
+                "reconciled_attempt_id": reconciled_attempt_id,
+                "reconciled_attempt_number": reconciled_attempt_number,
+            }
         lease_expires_at = now + timedelta(
             seconds=settings.reconciliation_timeout_seconds
             + settings.stale_reconciliation_grace_seconds
@@ -380,6 +392,7 @@ class ReconciliationService:
                     "claim_token": claim_token,
                     "claimed_at": now.isoformat(),
                     "lease_expires_at": lease_expires_at.isoformat(),
+                    **attempt_binding,
                 },
                 correlation_id=correlation_id,
             )
@@ -456,6 +469,19 @@ class ReconciliationService:
                     code="STALE_RECONCILIATION_CLAIM",
                 )
 
+            locked_attempts_p3 = self._repo.lock_attempts_for_update(
+                session, execution_id=locked_exec.id
+            )
+            current_latest_attempt_id = (
+                str(locked_attempts_p3[-1].id) if locked_attempts_p3 else None
+            )
+            if current_latest_attempt_id != reconciled_attempt_id:
+                session.rollback()
+                raise ConflictError(
+                    "A newer execution attempt started during reconciliation.",
+                    code="STALE_RECONCILIATION_CLAIM",
+                )
+
             if outcome is ReconciliationOutcome.SUCCEEDED:
                 locked_exec.status = ExecutionState.SUCCEEDED.value
                 locked_exec.completed_at = max(done_at, locked_exec.started_at or done_at)
@@ -468,6 +494,7 @@ class ReconciliationService:
                     "execution_id": str(locked_exec.id),
                     "claim_token": claim_token,
                     "attempt_number": attempt_number,
+                    **attempt_binding,
                 }
             elif outcome is ReconciliationOutcome.FAILED:
                 locked_exec.status = ExecutionState.FAILED.value
@@ -480,6 +507,7 @@ class ReconciliationService:
                     "execution_id": str(locked_exec.id),
                     "claim_token": claim_token,
                     "attempt_number": attempt_number,
+                    **attempt_binding,
                 }
             elif outcome is ReconciliationOutcome.ABSENT:
                 # Step 4C records authoritative absence for Week 5 Recovery Engine only.
@@ -493,6 +521,7 @@ class ReconciliationService:
                     "execution_id": str(locked_exec.id),
                     "claim_token": claim_token,
                     "attempt_number": attempt_number,
+                    **attempt_binding,
                 }
             else:
                 if attempt_number >= settings.reconciliation_max_attempts:
@@ -506,6 +535,7 @@ class ReconciliationService:
                         "claim_token": claim_token,
                         "attempt_number": attempt_number,
                         "reason_code": "MAX_RECONCILIATION_ATTEMPTS_EXCEEDED",
+                        **attempt_binding,
                     }
                 else:
                     next_retry_at = done_at + timedelta(
@@ -520,6 +550,7 @@ class ReconciliationService:
                         "claim_token": claim_token,
                         "attempt_number": attempt_number,
                         "next_retry_at": next_retry_at.isoformat(),
+                        **attempt_binding,
                     }
 
             self._repo.save_execution_and_action(

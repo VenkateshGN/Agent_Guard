@@ -205,7 +205,18 @@ def _bundle(
             actor_type=AuditActorType.SYSTEM.value,
             actor_id="test",
             description=ev_type,
-            event_data={},
+            event_data=(
+                {"reconciled_attempt_id": str(attempts[-1].id)}
+                if attempts
+                and ev_type
+                in (
+                    "execution.reconciled_succeeded",
+                    "execution.reconciled_failed",
+                    "execution.reconciliation_absent",
+                    "execution.reconciliation_indeterminate",
+                )
+                else {}
+            ),
             correlation_id="corr_rec_unit",
             created_at=ts + timedelta(seconds=idx),
         )
@@ -583,3 +594,132 @@ def test_all_strategies_fail_closed_on_policy_deny(strategy: RecoveryAction) -> 
     )
     assert res.eligibility is RecoveryEligibility.INELIGIBLE
     assert res.policy_authorization is PolicyAuthorizationStatus.DENY
+
+
+def test_c01_stale_reconciliation_absent_and_legacy_event_fail_closed() -> None:
+    """C-01: ABSENT bound to Attempt #1 or legacy unscoped event cannot authorize Attempt #3."""
+    from app.modules.recovery.snapshots import select_proposed_recovery_action
+
+    # Build a 2-attempt execution where ABSENT was recorded strictly for Attempt #1,
+    # and Attempt #2 ended TIMEOUT without reconciliation.
+    b = _bundle(
+        exec_status=ExecutionState.UNKNOWN,
+        action_status=ActionState.EXECUTING,
+        attempt_statuses=(ExecutionAttemptStatus.TIMEOUT, ExecutionAttemptStatus.TIMEOUT),
+        audit_types=("execution.outcome_unknown",),
+        diag_category=FailureCategory.NETWORK_TIMEOUT,
+        diag_certainty=FailureCertainty.POTENTIALLY_EXECUTED,
+        diag_may_have_executed=True,
+    )
+    agent, action, execution, attempts, audits, _risk, diagnosis, caps = b
+    att1, _att2 = attempts
+    stale_absent = AuditEvent(
+        id=uuid4(),
+        action_id=action.id,
+        execution_id=execution.id,
+        agent_id=agent.id,
+        event_type="execution.reconciliation_absent",
+        actor_type=AuditActorType.SYSTEM.value,
+        actor_id="reconciliation-service",
+        description="stale absent for attempt 1",
+        event_data={"reconciled_attempt_id": str(att1.id), "reconciled_attempt_number": 1},
+        correlation_id="corr_rec_unit",
+        created_at=_now() + timedelta(seconds=5),
+    )
+    audits.append(stale_absent)
+
+    res_stale = _eval(b, RecoveryAction.RETRY)
+    assert res_stale.eligibility is RecoveryEligibility.INELIGIBLE
+    assert (
+        select_proposed_recovery_action(
+            execution=execution,
+            attempts=attempts,
+            audit_events=audits,
+            diagnosis=diagnosis,
+            capabilities=caps,
+            max_retry_attempts=3,
+        )
+        is RecoveryAction.RECONCILE
+    )
+
+    # Legacy unscoped ABSENT event lacking reconciled_attempt_id also fails closed.
+    b_legacy = _bundle(
+        exec_status=ExecutionState.UNKNOWN,
+        action_status=ActionState.EXECUTING,
+        attempt_statuses=(ExecutionAttemptStatus.TIMEOUT,),
+        audit_types=("execution.outcome_unknown",),
+        diag_category=FailureCategory.NETWORK_TIMEOUT,
+        diag_certainty=FailureCertainty.POTENTIALLY_EXECUTED,
+        diag_may_have_executed=True,
+    )
+    l_agent, l_action, l_exec, _l_att, l_audits, _l_risk, _l_diag, _l_caps = b_legacy
+    l_audits.append(
+        AuditEvent(
+            id=uuid4(),
+            action_id=l_action.id,
+            execution_id=l_exec.id,
+            agent_id=l_agent.id,
+            event_type="execution.reconciliation_absent",
+            actor_type=AuditActorType.SYSTEM.value,
+            actor_id="legacy",
+            description="legacy unscoped absent",
+            event_data={},
+            correlation_id="corr_rec_unit",
+            created_at=_now() + timedelta(seconds=5),
+        )
+    )
+    res_legacy = _eval(b_legacy, RecoveryAction.RETRY)
+    assert res_legacy.eligibility is RecoveryEligibility.INELIGIBLE
+
+
+def test_m04_stale_reconciled_failed_does_not_mask_newer_ambiguous_attempt() -> None:
+    """M-04: reconciled_failed on Attempt #1 cannot exonerate unreconciled Attempt #2 TIMEOUT."""
+    from app.modules.diagnosis.classifier import FailureClassifier
+    from app.modules.diagnosis.evidence import FailureEvidenceCollector
+
+    b = _bundle(
+        exec_status=ExecutionState.FAILED,
+        action_status=ActionState.FAILED,
+        attempt_statuses=(
+            ExecutionAttemptStatus.TIMEOUT,
+            ExecutionAttemptStatus.TIMEOUT,
+            ExecutionAttemptStatus.FAILED,
+        ),
+        audit_types=("execution.outcome_unknown",),
+        diag_category=FailureCategory.VALIDATION_FAILURE,
+        diag_certainty=FailureCertainty.CONFIRMED_NO_SIDE_EFFECT,
+        diag_may_have_executed=False,
+    )
+    agent, action, execution, attempts, audits, _risk, _diag, _caps = b
+    att1 = attempts[0]
+    audits.append(
+        AuditEvent(
+            id=uuid4(),
+            action_id=action.id,
+            execution_id=execution.id,
+            agent_id=agent.id,
+            event_type="execution.reconciled_failed",
+            actor_type=AuditActorType.SYSTEM.value,
+            actor_id="reconciliation-service",
+            description="attempt 1 reconciled failed",
+            event_data={"reconciled_attempt_id": str(att1.id), "reconciled_attempt_number": 1},
+            correlation_id="corr_rec_unit",
+            created_at=_now() + timedelta(seconds=5),
+        )
+    )
+
+    evidence = FailureEvidenceCollector().collect(
+        action=action,
+        execution=execution,
+        attempts=attempts,
+        audit_events=audits,
+    )
+    assert evidence.prior_attempts[0].reconciled_failed is True
+    assert evidence.prior_attempts[1].reconciled_failed is False
+    classification = FailureClassifier().classify(evidence)
+    assert classification.certainty is not FailureCertainty.CONFIRMED_NO_SIDE_EFFECT
+    assert classification.may_have_executed is True
+
+    res = _eval(b, RecoveryAction.RETRY, max_retry_attempts=4)
+    assert res.eligibility is RecoveryEligibility.INELIGIBLE
+    assert any(r.code == "RETRY_BLOCKED_BY_PRIOR_AMBIGUOUS_ATTEMPT" for r in res.reasons)
