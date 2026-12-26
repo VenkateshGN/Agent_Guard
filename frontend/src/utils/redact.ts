@@ -25,10 +25,10 @@ export function redactSensitive(value: unknown): unknown {
 }
 
 const INLINE_SECRET_PATTERNS: RegExp[] = [
-  /\bag_(?:dev|stg|prd)_[0-9a-f]{9}\.[A-Za-z0-9_-]{16,}/gi,
-  /\bag_(?:dev|stg|prd)_[0-9a-f]{9}\b/gi,
-  /\bag_exec_[0-9a-f]{16,}\b/gi,
-  /\b(?:sk_live_|sk_test_)[A-Za-z0-9_-]{12,}/gi,
+  /\bag_(?:dev|stg|prd|prod)_[0-9a-f]{9}\.[A-Za-z0-9_-]{16,}/gi,
+  /\bag_(?:dev|stg|prd|prod)_[0-9a-f]{9}\b/gi,
+  /\bag_exec_[A-Za-z0-9_-]{8,}\b/gi,
+  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9_-]{12,}/gi,
   /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/gi,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bbearer\s+\S{8,}/gi,

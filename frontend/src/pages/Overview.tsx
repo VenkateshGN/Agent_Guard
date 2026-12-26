@@ -110,7 +110,7 @@ export function Overview() {
         <KpiCard
           label="Unknown Executions"
           value={data.unknown_executions}
-          hint="Reconciliation needed"
+          hint="Ambiguous — NOT failed"
           icon={HelpCircle}
           accent="amber"
         />

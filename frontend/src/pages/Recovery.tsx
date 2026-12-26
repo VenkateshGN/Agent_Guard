@@ -103,8 +103,8 @@ export function Recovery() {
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
         <span>
           <strong className="text-slate-100">Read-only Recovery Center:</strong> Displays recovery
-          decisions from <code>/api/v1/dashboard/recovery-decisions</code>. Executing, approving, or
-          cancelling decisions is intentionally disabled in Step 6D.
+          decisions from <code>/api/v1/dashboard/recovery-decisions</code>. Approving, denying,
+          cancelling, or executing decisions requires authorized reviewer backend workflows.
         </span>
       </div>
 

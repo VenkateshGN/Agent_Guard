@@ -1,10 +1,19 @@
 import type { ReactNode } from "react";
 
-export type BadgeTone = "emerald" | "amber" | "red" | "sky" | "indigo" | "purple" | "slate";
+export type BadgeTone =
+  | "emerald"
+  | "amber"
+  | "orange"
+  | "red"
+  | "sky"
+  | "indigo"
+  | "purple"
+  | "slate";
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
   emerald: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
   amber: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  orange: "bg-orange-500/15 text-orange-300 border-orange-500/30",
   red: "bg-red-500/15 text-red-300 border-red-500/30",
   sky: "bg-sky-500/15 text-sky-300 border-sky-500/30",
   indigo: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
@@ -15,6 +24,7 @@ const TONE_CLASSES: Record<BadgeTone, string> = {
 const DOT_CLASSES: Record<BadgeTone, string> = {
   emerald: "bg-emerald-400",
   amber: "bg-amber-400",
+  orange: "bg-orange-400",
   red: "bg-red-400",
   sky: "bg-sky-400",
   indigo: "bg-indigo-400",
@@ -48,13 +58,14 @@ export function statusTone(status: string | null | undefined): BadgeTone {
     case "POTENTIALLY_EXECUTED":
     case "STAGING":
       return "amber";
+    case "TIMEOUT":
+      return "orange";
     case "REJECTED":
     case "DENY":
     case "DENIED":
     case "FAILED":
     case "REVOKED":
     case "DISCREPANCY":
-    case "TIMEOUT":
     case "CRITICAL":
     case "HIGH":
     case "CONFIRMED_EXECUTED_INCONSISTENT":
