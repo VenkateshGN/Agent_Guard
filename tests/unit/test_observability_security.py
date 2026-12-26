@@ -186,6 +186,19 @@ def test_worker_metrics_server_independent_scrape_and_auth() -> None:
             urllib.request.urlopen(f"{base}/metrics", timeout=3)
         assert e_401.value.code == 401
 
+        # Duplicate Authorization headers must be rejected fail-closed.
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.bound_port, timeout=3)
+        try:
+            conn.putrequest("GET", "/metrics")
+            conn.putheader("Authorization", f"Bearer {token}")
+            conn.putheader("Authorization", f"Bearer {token}")
+            conn.endheaders()
+            assert conn.getresponse().status == 401
+        finally:
+            conn.close()
+
         req = urllib.request.Request(
             f"{base}/metrics",
             headers={"Authorization": f"Bearer {token}"},
@@ -196,8 +209,31 @@ def test_worker_metrics_server_independent_scrape_and_auth() -> None:
         assert "agentguard_worker_heartbeat_unix_seconds" in body
         assert 'agentguard_worker_jobs_by_status{status="DEAD_LETTERED"} 2.0' in body
         assert token not in body
+
+        # Defense-in-depth: clearing token after start still fails closed with 401.
+        server._expected_token = None
+        with pytest.raises(urllib.error.HTTPError) as e_unset:
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"{base}/metrics",
+                    headers={"Authorization": f"Bearer {token}"},
+                ),
+                timeout=3,
+            )
+        assert e_unset.value.code == 401
     finally:
         server.stop()
+
+
+def test_worker_metrics_server_refuses_to_start_without_token() -> None:
+    with pytest.raises(ValueError, match="METRICS_AUTH_TOKEN"):
+        WorkerMetricsServer(host="127.0.0.1", port=0, auth_token=None)
+    with pytest.raises(ValueError, match="METRICS_AUTH_TOKEN"):
+        WorkerMetricsServer(host="127.0.0.1", port=0, auth_token="   ")
+    with pytest.raises(ValidationError):
+        _settings(app_env="staging", worker_metrics_enabled=True, metrics_auth_token=None)
+    with pytest.raises(ValidationError):
+        _settings(app_env="staging", metrics_enabled=True, metrics_auth_token=None)
 
 
 def test_prometheus_metrics_registration_and_secret_free_output() -> None:
@@ -216,12 +252,21 @@ def test_prometheus_metrics_registration_and_secret_free_output() -> None:
 
 
 def test_edge_config_validation_cors_and_trusted_proxy() -> None:
+    prod_oidc = {
+        "app_env": "production",
+        "reviewer_auth_mode": "oidc",
+        "oidc_issuer": "https://idp.example.com/",
+        "oidc_audience": "agentguard-api",
+        "oidc_jwks_url": "https://idp.example.com/.well-known/jwks.json",
+    }
     with pytest.raises(ValidationError):
         _settings(cors_allowed_origins=["*"], cors_allow_credentials=True)
     with pytest.raises(ValidationError):
-        _settings(app_env="production", metrics_enabled=True, metrics_auth_token=None)
+        _settings(**prod_oidc, metrics_enabled=True, metrics_auth_token=None)
     with pytest.raises(ValidationError):
-        _settings(app_env="production", otel_console_exporter=True)
+        _settings(**prod_oidc, worker_metrics_enabled=True, metrics_auth_token=None)
+    with pytest.raises(ValidationError):
+        _settings(**prod_oidc, otel_console_exporter=True)
     with pytest.raises(ValidationError):
         _settings(trusted_proxy_cidrs=["not-a-cidr"])
 
@@ -232,12 +277,49 @@ def test_edge_config_validation_cors_and_trusted_proxy() -> None:
     with patch("app.core.rate_limit.dependencies.get_settings", return_value=_settings()):
         assert client_ip_identifier(untrusted_req) == "ip:198.51.100.7"  # type: ignore[arg-type]
 
+    # Direct client outside trusted_proxy_cidrs cannot spoof X-Forwarded-For even when configured.
     trusted_settings = _settings(trusted_proxy_cidrs=["10.0.0.0/8"])
-    trusted_req = SimpleNamespace(
-        headers=Headers(raw=[(b"x-forwarded-for", b"203.0.113.9, 10.0.0.2")]),
-        client=SimpleNamespace(host="10.0.0.2"),
-    )
     with patch("app.core.rate_limit.dependencies.get_settings", return_value=trusted_settings):
+        assert client_ip_identifier(untrusted_req) == "ip:198.51.100.7"  # type: ignore[arg-type]
+
+        # Single trusted proxy appending real IP: ignore spoofed leftmost IP.
+        spoofed_req = SimpleNamespace(
+            headers=Headers(raw=[(b"x-forwarded-for", b"1.2.3.4, 203.0.113.9")]),
+            client=SimpleNamespace(host="10.0.0.2"),
+        )
+        assert client_ip_identifier(spoofed_req) == "ip:203.0.113.9"  # type: ignore[arg-type]
+
+        # Multiple trusted proxies: skip right-most trusted hops, return first untrusted client IP.
+        multi_hop_req = SimpleNamespace(
+            headers=Headers(raw=[(b"x-forwarded-for", b"1.2.3.4, 203.0.113.9, 10.0.0.3")]),
+            client=SimpleNamespace(host="10.0.0.2"),
+        )
+        assert client_ip_identifier(multi_hop_req) == "ip:203.0.113.9"  # type: ignore[arg-type]
+
+        # Separate X-Forwarded-For headers from appending proxies traverse combined right-to-left.
+        multi_header_req = SimpleNamespace(
+            headers=Headers(
+                raw=[
+                    (b"x-forwarded-for", b"1.2.3.4"),
+                    (b"x-forwarded-for", b"203.0.113.11, 10.0.0.4"),
+                ]
+            ),
+            client=SimpleNamespace(host="10.0.0.2"),
+        )
+        assert client_ip_identifier(multi_header_req) == "ip:203.0.113.11"  # type: ignore[arg-type]
+
+        # Malformed hop stops traversal safely and never trusts addresses further left.
+        malformed_req = SimpleNamespace(
+            headers=Headers(raw=[(b"x-forwarded-for", b"1.2.3.4, not-an-ip")]),
+            client=SimpleNamespace(host="10.0.0.2"),
+        )
+        assert client_ip_identifier(malformed_req) == "ip:10.0.0.2"  # type: ignore[arg-type]
+
+        # Standard single-proxy XFF ending in trusted hop still yields client IP.
+        trusted_req = SimpleNamespace(
+            headers=Headers(raw=[(b"x-forwarded-for", b"203.0.113.9, 10.0.0.2")]),
+            client=SimpleNamespace(host="10.0.0.2"),
+        )
         assert client_ip_identifier(trusted_req) == "ip:203.0.113.9"  # type: ignore[arg-type]
 
 

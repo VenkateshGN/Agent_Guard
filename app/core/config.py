@@ -245,6 +245,8 @@ class Settings(BaseSettings):
             val is not None and val.strip()
             for val in (self.oidc_issuer, self.oidc_audience, self.oidc_jwks_url)
         )
+        if self.app_env == "production" and self.reviewer_auth_mode != "oidc":
+            raise ValueError("REVIEWER_AUTH_MODE must be 'oidc' when APP_ENV=production.")
         if self.reviewer_auth_mode == "oidc" and not all_oidc_set:
             raise ValueError(
                 "oidc_issuer, oidc_audience, and oidc_jwks_url are required when "
@@ -269,6 +271,12 @@ class Settings(BaseSettings):
             if not raw.startswith(("sk_test_", "rk_test_")):
                 raise ValueError("STRIPE_TEST_API_KEY must start with sk_test_ or rk_test_.")
         if self.stripe_refund_adapter_enabled:
+            if self.app_env == "production":
+                raise ValueError(
+                    "STRIPE_REFUND_ADAPTER_ENABLED=true is prohibited in production; "
+                    "StripeRefundTestAdapter is Test Mode only and no live production "
+                    "refund adapter is registered."
+                )
             if self.stripe_test_api_key is None:
                 raise ValueError(
                     "STRIPE_TEST_API_KEY is required when STRIPE_REFUND_ADAPTER_ENABLED=true."
@@ -307,11 +315,11 @@ class Settings(BaseSettings):
         if (
             (self.metrics_enabled or self.worker_metrics_enabled)
             and self.metrics_auth_token is None
-            and self.app_env == "production"
+            and self.app_env in ("staging", "production")
         ):
             raise ValueError(
                 "METRICS_AUTH_TOKEN is required when API or worker metrics are enabled "
-                "in production."
+                f"in {self.app_env}."
             )
         if self.otel_console_exporter and self.app_env == "production":
             raise ValueError("OTEL_CONSOLE_EXPORTER must be disabled in production.")

@@ -41,9 +41,23 @@ class AdapterRegistry:
 DEFAULT_ADAPTER_REGISTRY = AdapterRegistry(adapters=(MockExecutionAdapter(),))
 
 
+_NON_PRODUCTION_ENVS = frozenset({"development", "test"})
+
+
 def build_adapter_registry(settings) -> AdapterRegistry:
-    """Build an AdapterRegistry from trusted settings (no silent fallback on Stripe)."""
+    """Build an AdapterRegistry from trusted settings (no silent fallback, no mock in prod).
+
+    ``MockExecutionAdapter`` is restricted strictly to ``development`` and ``test``
+    environments. In ``staging`` and ``production``, unregistered action types fail closed.
+    """
+    app_env = getattr(settings, "app_env", None)
+    allow_mock = app_env in _NON_PRODUCTION_ENVS
     if getattr(settings, "stripe_refund_adapter_enabled", False):
+        if app_env == "production":
+            raise ValueError(
+                "StripeRefundTestAdapter cannot be registered in production; "
+                "STRIPE_REFUND_ADAPTER_ENABLED=true is prohibited when APP_ENV=production."
+            )
         api_key = settings.stripe_test_api_key
         if api_key is None:
             raise ValueError("STRIPE_TEST_API_KEY is required when Stripe adapter is enabled.")
@@ -55,12 +69,16 @@ def build_adapter_registry(settings) -> AdapterRegistry:
             request_timeout_seconds=settings.stripe_request_timeout_seconds,
             max_refund_amount_minor=settings.stripe_max_refund_amount_minor,
         )
-        # Exclude payment.refund from mock so Stripe failures NEVER silently fall back to mock.
-        mock_other = MockExecutionAdapter(
-            supported_action_types=DEFAULT_MOCK_ACTION_TYPES - {SUPPORTED_ACTION_TYPE}
-        )
-        return AdapterRegistry(adapters=(stripe_adapter, mock_other))
-    return DEFAULT_ADAPTER_REGISTRY
+        if allow_mock:
+            # Exclude payment.refund from mock so Stripe failures NEVER silently fall back to mock.
+            mock_other = MockExecutionAdapter(
+                supported_action_types=DEFAULT_MOCK_ACTION_TYPES - {SUPPORTED_ACTION_TYPE}
+            )
+            return AdapterRegistry(adapters=(stripe_adapter, mock_other))
+        return AdapterRegistry(adapters=(stripe_adapter,))
+    if allow_mock:
+        return DEFAULT_ADAPTER_REGISTRY
+    return AdapterRegistry()
 
 
 def build_adapter_env(adapter_name: str, settings) -> dict[str, str] | None:

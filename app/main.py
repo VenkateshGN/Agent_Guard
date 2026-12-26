@@ -186,10 +186,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.app_env,
     )
     if settings.app_env == "production" and settings.reviewer_auth_mode != "oidc":
-        logger.warning(
-            "SECURITY WARNING: Running in production with REVIEWER_AUTH_MODE=%s. "
-            "Migrate to REVIEWER_AUTH_MODE=oidc for verified reviewer identity and RBAC.",
-            settings.reviewer_auth_mode,
+        raise RuntimeError(
+            f"Refusing to start in production with REVIEWER_AUTH_MODE="
+            f"{settings.reviewer_auth_mode!r}; REVIEWER_AUTH_MODE=oidc is required."
         )
     yield
     shutdown_telemetry()

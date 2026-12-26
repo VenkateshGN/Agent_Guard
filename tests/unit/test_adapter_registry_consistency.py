@@ -56,6 +56,95 @@ def test_build_adapter_registry_stripe_enabled_vs_disabled() -> None:
     assert caps.supports_outcome_verification is True
 
 
+@pytest.mark.parametrize("env_name", ("staging", "production"))
+def test_build_adapter_registry_never_registers_mock_in_staging_or_prod(env_name: str) -> None:
+    base = get_settings()
+
+    disabled_settings = base.model_copy(
+        update={
+            "app_env": env_name,
+            "stripe_refund_adapter_enabled": False,
+            "stripe_test_api_key": None,
+        }
+    )
+    disabled_reg = build_adapter_registry(disabled_settings)
+    assert disabled_reg.get("payment.refund") is None
+    assert disabled_reg.get("inventory.read") is None
+    assert disabled_reg.get("payment.payout") is None
+    assert disabled_reg.get_by_name("mock-adapter") is None
+    assert disabled_reg.get_by_name(STRIPE_ADAPTER_NAME) is None
+
+
+def test_staging_allows_stripe_test_adapter_without_mock() -> None:
+    base = get_settings()
+    enabled_settings = base.model_copy(
+        update={
+            "app_env": "staging",
+            "stripe_refund_adapter_enabled": True,
+            "stripe_test_api_key": SecretStr(_SYNTHETIC_STRIPE_TEST_KEY),
+            "stripe_api_base_url": "https://api.stripe.com",
+        }
+    )
+    enabled_reg = build_adapter_registry(enabled_settings)
+    assert isinstance(enabled_reg.get("payment.refund"), StripeRefundTestAdapter)
+    assert enabled_reg.get("inventory.read") is None
+    assert enabled_reg.get("payment.payout") is None
+    assert enabled_reg.get_by_name("mock-adapter") is None
+
+    # Enabled real adapter without required key must fail fast.
+    missing_key_settings = base.model_copy(
+        update={
+            "app_env": "staging",
+            "stripe_refund_adapter_enabled": True,
+            "stripe_test_api_key": None,
+            "stripe_api_base_url": "https://api.stripe.com",
+        }
+    )
+    with pytest.raises(ValueError, match="STRIPE_TEST_API_KEY"):
+        build_adapter_registry(missing_key_settings)
+
+
+def test_production_rejects_stripe_test_adapter_regardless_of_key() -> None:
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    base_prod_kwargs = {
+        "_env_file": None,
+        "app_env": "production",
+        "database_url": SecretStr("postgresql+psycopg://user:pass@localhost:5433/agentguard"),
+        "api_key_pepper": SecretStr("p" * 40),
+        "reviewer_auth_mode": "oidc",
+        "oidc_issuer": "https://idp.example.com/",
+        "oidc_audience": "agentguard-api",
+        "oidc_jwks_url": "https://idp.example.com/.well-known/jwks.json",
+        "stripe_refund_adapter_enabled": True,
+        "stripe_api_base_url": "https://api.stripe.com",
+    }
+
+    # Settings validation rejects production + StripeRefundTestAdapter with test key or no key.
+    with pytest.raises(ValidationError, match="prohibited in production"):
+        Settings(**base_prod_kwargs, stripe_test_api_key=SecretStr(_SYNTHETIC_STRIPE_TEST_KEY))
+    with pytest.raises(ValidationError, match="prohibited in production"):
+        Settings(**base_prod_kwargs, stripe_test_api_key=None)
+    with pytest.raises(ValidationError, match="Live-mode Stripe credentials"):
+        Settings(**base_prod_kwargs, stripe_test_api_key=SecretStr(_SYNTHETIC_STRIPE_LIVE_KEY))
+
+    # Registry builder also fails closed if Settings validation was bypassed via model_copy.
+    base = get_settings()
+    for key_val in (SecretStr(_SYNTHETIC_STRIPE_TEST_KEY), None):
+        bypassed = base.model_copy(
+            update={
+                "app_env": "production",
+                "stripe_refund_adapter_enabled": True,
+                "stripe_test_api_key": key_val,
+                "stripe_api_base_url": "https://api.stripe.com",
+            }
+        )
+        with pytest.raises(ValueError, match="cannot be registered in production"):
+            build_adapter_registry(bypassed)
+
+
 def test_api_routers_and_worker_share_identical_adapter_registry_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

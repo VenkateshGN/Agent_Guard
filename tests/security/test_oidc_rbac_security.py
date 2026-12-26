@@ -6,7 +6,6 @@ Uses ephemeral in-memory RSA/EC test keypairs and synthetic tokens only — neve
 from __future__ import annotations
 
 import json
-import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -482,14 +481,32 @@ def test_hybrid_mode_no_fallback_from_invalid_jwt_to_legacy_key() -> None:
         )
 
 
-def test_production_startup_warns_when_not_oidc(caplog: pytest.LogCaptureFixture) -> None:
-    prod_legacy = _make_settings(mode="legacy_shared_key", app_env="production", with_oidc=False)
+def test_production_rejects_non_oidc_reviewer_auth() -> None:
+    # Settings validation fails closed for legacy_shared_key and hybrid in production.
+    with pytest.raises(ValidationError, match="REVIEWER_AUTH_MODE"):
+        _make_settings(mode="legacy_shared_key", app_env="production", with_oidc=False)
+    with pytest.raises(ValidationError, match="REVIEWER_AUTH_MODE"):
+        _make_settings(mode="hybrid", app_env="production", with_oidc=True)
+
+    # Valid production OIDC configuration succeeds.
+    prod_oidc = _make_settings(mode="oidc", app_env="production", with_oidc=True)
+    assert prod_oidc.reviewer_auth_mode == "oidc"
+
+    # Non-production environments retain legacy_shared_key and hybrid support.
+    assert _make_settings(mode="legacy_shared_key", app_env="development").reviewer_auth_mode == (
+        "legacy_shared_key"
+    )
+    assert _make_settings(mode="hybrid", app_env="test", with_oidc=True).reviewer_auth_mode == (
+        "hybrid"
+    )
+
+    # Defense-in-depth: lifespan startup also fails closed if Settings validation was bypassed.
+    bypassed = prod_oidc.model_copy(update={"reviewer_auth_mode": "legacy_shared_key"})
     app = create_app()
     with (
-        patch("app.main.get_settings", return_value=prod_legacy),
+        patch("app.main.get_settings", return_value=bypassed),
         patch("app.main.configure_logging"),
-        caplog.at_level(logging.WARNING),
+        pytest.raises(RuntimeError, match="REVIEWER_AUTH_MODE=oidc"),
         TestClient(app),
     ):
         pass
-    assert any("SECURITY WARNING" in rec.message for rec in caplog.records)

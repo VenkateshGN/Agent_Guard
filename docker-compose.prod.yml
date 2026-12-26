@@ -72,6 +72,10 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: production
+      REVIEWER_AUTH_MODE: oidc
+      OIDC_ISSUER: ${OIDC_ISSUER:?OIDC_ISSUER required}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?OIDC_AUDIENCE required}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?OIDC_JWKS_URL required}
       WORKER_ENABLED: ${WORKER_ENABLED:-true}
       WORKER_METRICS_ENABLED: ${WORKER_METRICS_ENABLED:-true}
       WORKER_METRICS_HOST: 0.0.0.0

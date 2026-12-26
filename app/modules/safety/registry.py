@@ -40,7 +40,7 @@ DEFAULT_ACTION_TYPE_REGISTRY = ActionTypeRegistry(
                 "order_id": (str,),
                 "amount": _NUMERIC_TYPES,
             },
-            non_negative_amount_fields=("amount",),
+            strictly_positive_amount_fields=("amount",),
         ),
         ActionTypeSpec(
             action_type="payment.payout",

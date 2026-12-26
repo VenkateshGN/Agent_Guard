@@ -168,13 +168,17 @@ def test_execute_success_partial_charge_and_stable_idempotency_key() -> None:
         "ag_exec_other_key_222222222222",
     ]
     assert "payment_intent=pi_3TestIntent12345" in captured_bodies[0]
+    assert "amount=1500" in captured_bodies[0]
     assert "charge=ch_3TestCharge99999" in captured_bodies[1]
+    assert "amount=500" in captured_bodies[1]
 
 
 @pytest.mark.parametrize(
     "bad_payload",
     [
         {},  # missing target
+        {"payment_intent_id": "pi_12345678"},  # missing amount (must not trigger full refund)
+        {"payment_intent_id": "pi_12345678", "amount": None},  # explicit null amount
         {"payment_intent_id": "pi_12345678", "charge_id": "ch_12345678"},  # both targets
         {"payment_intent_id": "bad_id"},
         {"payment_intent_id": "pi_12345678", "amount": 0},

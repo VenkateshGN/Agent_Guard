@@ -75,7 +75,7 @@ class StripeRefundPayload(BaseModel):
 
     payment_intent_id: str | None = None
     charge_id: str | None = None
-    amount: int | None = Field(default=None, ge=1)
+    amount: int = Field(..., ge=1)
     currency: str | None = None
     reason: StripeReason | None = None
     order_id: str | None = None
@@ -83,8 +83,6 @@ class StripeRefundPayload(BaseModel):
     @field_validator("amount", mode="before")
     @classmethod
     def reject_bool_or_float_amount(cls, value: Any) -> Any:
-        if value is None:
-            return None
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError("amount must be a positive integer in minor currency units.")
         return value
@@ -268,7 +266,7 @@ class StripeRefundTestAdapter:
                 error_message="Refund payload failed strict validation before calling Stripe.",
             )
 
-        if payload.amount is not None and payload.amount > self._max_amount:
+        if payload.amount > self._max_amount:
             return AdapterResult(
                 outcome=AdapterOutcome.FAILED,
                 error_type="RefundAmountExceedsLimit",
@@ -278,13 +276,12 @@ class StripeRefundTestAdapter:
         form_data: dict[str, str] = {
             "metadata[agentguard_execution_id]": str(command.execution_id),
             "metadata[agentguard_action_id]": str(command.action_id),
+            "amount": str(payload.amount),
         }
         if payload.payment_intent_id is not None:
             form_data["payment_intent"] = payload.payment_intent_id
         elif payload.charge_id is not None:
             form_data["charge"] = payload.charge_id
-        if payload.amount is not None:
-            form_data["amount"] = str(payload.amount)
         if payload.reason is not None:
             form_data["reason"] = payload.reason
         if payload.order_id is not None:

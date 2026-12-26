@@ -346,11 +346,21 @@ def test_conditional_deny_does_not_deny_on_missing_data() -> None:
     assert res_low.final_effect is PolicyEffect.ALLOW
     assert res_low.winning_policy_name == "allow-refunds"
 
-    # Missing amount -> conditional DENY does NOT match; ALLOW still applies.
+    # Missing amount on a conditional DENY policy fails closed (cannot bypass amount bounds).
     res_no_amt = _eval([deny_high, allow_all_refunds], payload={"currency": "USD"})
-    assert res_no_amt.final_effect is PolicyEffect.ALLOW
+    assert res_no_amt.final_effect is PolicyEffect.DENY
+    assert res_no_amt.winning_policy_name == "deny-large-refunds"
     assert any(
-        r.reason_code == "MISSING_AMOUNT_FOR_CONDITION" for r in res_no_amt.non_matched_policies
+        r.reason_code == "MISSING_AMOUNT_FOR_DENY_CONDITION" for r in res_no_amt.matched_policies
+    )
+
+    # Invalid amount on a conditional DENY policy also fails closed.
+    res_bad_amt = _eval(
+        [deny_high, allow_all_refunds], payload={"amount": "oops", "currency": "USD"}
+    )
+    assert res_bad_amt.final_effect is PolicyEffect.DENY
+    assert any(
+        r.reason_code == "INVALID_AMOUNT_FOR_DENY_CONDITION" for r in res_bad_amt.matched_policies
     )
 
     # Missing currency -> conditional DENY does NOT match.

@@ -30,23 +30,43 @@ def _is_trusted_proxy(host: str, trusted_cidrs: list[str]) -> bool:
 
 
 def client_ip_identifier(request: Request) -> str:
-    """Extract a bounded client identifier; trust X-Forwarded-For ONLY from trusted proxies."""
+    """Extract a bounded client IP by walking X-Forwarded-For right-to-left from trusted proxies.
+
+    Only consulted when the direct socket peer matches ``trusted_proxy_cidrs``. Traversing from
+    the rightmost (closest-to-app) hop toward the client prevents untrusted callers from spoofing
+    the leftmost address when an upstream proxy appends to ``X-Forwarded-For``.
+    """
     client = getattr(request, "client", None)
     raw_host = client.host if client is not None and client.host else "unknown"
     peer_host = str(raw_host)[:MAX_CLIENT_HOST_LENGTH]
 
     trusted_cidrs = get_settings().trusted_proxy_cidrs
-    if _is_trusted_proxy(peer_host, trusted_cidrs):
-        forwarded = request.headers.getlist("x-forwarded-for")
-        if len(forwarded) == 1 and forwarded[0].strip():
-            # Trusted proxy appends/rewrites the verified client IP at the leftmost position.
-            candidate = forwarded[0].split(",")[0].strip()
-            try:
-                ipaddress.ip_address(candidate)
-                return f"ip:{candidate[:MAX_CLIENT_HOST_LENGTH]}"
-            except ValueError:
-                pass
-    return f"ip:{peer_host}"
+    if not _is_trusted_proxy(peer_host, trusted_cidrs):
+        return f"ip:{peer_host}"
+
+    forwarded_headers = request.headers.getlist("x-forwarded-for")
+    if not forwarded_headers:
+        return f"ip:{peer_host}"
+
+    hops: list[str] = []
+    for header in forwarded_headers:
+        for part in header.split(","):
+            entry = part.strip()
+            if entry:
+                hops.append(entry)
+
+    last_valid_ip: str | None = None
+    for candidate in reversed(hops):
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            # Fail safe at malformed entries — never trust addresses further left.
+            return f"ip:{(last_valid_ip or peer_host)[:MAX_CLIENT_HOST_LENGTH]}"
+        last_valid_ip = candidate
+        if not _is_trusted_proxy(candidate, trusted_cidrs):
+            return f"ip:{candidate[:MAX_CLIENT_HOST_LENGTH]}"
+
+    return f"ip:{(last_valid_ip or peer_host)[:MAX_CLIENT_HOST_LENGTH]}"
 
 
 def enforce_rate_limit(

@@ -265,6 +265,16 @@ def match_policy_conditions(
     if rules.min_amount is not None or rules.max_amount is not None:
         amt_status, amt_value = _extract_strict_decimal(requested_payload, rules.amount_field)
         if amt_status == "missing":
+            if effect is PolicyEffect.DENY:
+                return ConditionMatchResult(
+                    matched=True,
+                    reason_code="MISSING_AMOUNT_FOR_DENY_CONDITION",
+                    reason=(
+                        "Amount field is missing; conditional DENY policy fails closed "
+                        "to prevent bypassing amount bounds."
+                    ),
+                    details={"field_path": f"requested_payload.{rules.amount_field}"},
+                )
             return ConditionMatchResult(
                 matched=False,
                 reason_code="MISSING_AMOUNT_FOR_CONDITION",
@@ -272,6 +282,16 @@ def match_policy_conditions(
                 details={"field_path": f"requested_payload.{rules.amount_field}"},
             )
         if amt_status != "ok" or amt_value is None:
+            if effect is PolicyEffect.DENY:
+                return ConditionMatchResult(
+                    matched=True,
+                    reason_code="INVALID_AMOUNT_FOR_DENY_CONDITION",
+                    reason=(
+                        "Amount field is invalid; conditional DENY policy fails closed "
+                        "to prevent bypassing amount bounds."
+                    ),
+                    details={"field_path": f"requested_payload.{rules.amount_field}"},
+                )
             return ConditionMatchResult(
                 matched=False,
                 reason_code="INVALID_AMOUNT_FOR_CONDITION",

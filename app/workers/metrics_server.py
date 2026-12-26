@@ -27,9 +27,11 @@ class WorkerMetricsServer:
         port: int,
         auth_token: str | None,
     ) -> None:
+        if auth_token is None or not auth_token.strip():
+            raise ValueError("METRICS_AUTH_TOKEN is required to start WorkerMetricsServer.")
         self._host = host
         self._port = port
-        self._expected_token = auth_token.encode("utf-8") if auth_token else None
+        self._expected_token: bytes | None = auth_token.encode("utf-8")
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -40,7 +42,7 @@ class WorkerMetricsServer:
         return int(self._server.server_address[1])
 
     def _make_handler(self) -> type[BaseHTTPRequestHandler]:
-        expected_token = self._expected_token
+        server_ref = self
 
         class _Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
@@ -49,17 +51,26 @@ class WorkerMetricsServer:
                     self.send_response(404)
                     self.end_headers()
                     return
-                if expected_token is not None:
-                    auth_header = self.headers.get("Authorization", "")
-                    parts = auth_header.split(" ")
-                    if (
-                        len(parts) != 2
-                        or parts[0].lower() != "bearer"
-                        or not hmac.compare_digest(parts[1].encode("utf-8"), expected_token)
-                    ):
-                        self.send_response(401)
-                        self.end_headers()
-                        return
+                expected_token = server_ref._expected_token
+                if expected_token is None:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                auth_values = self.headers.get_all("Authorization")
+                if not auth_values or len(auth_values) != 1:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                parts = auth_values[0].split(" ")
+                if (
+                    len(parts) != 2
+                    or parts[0].lower() != "bearer"
+                    or not parts[1]
+                    or not hmac.compare_digest(parts[1].encode("utf-8"), expected_token)
+                ):
+                    self.send_response(401)
+                    self.end_headers()
+                    return
                 payload, content_type = render_metrics()
                 self.send_response(200)
                 self.send_header("Content-Type", content_type)

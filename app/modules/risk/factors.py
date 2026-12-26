@@ -179,10 +179,12 @@ def score_financial_impact(
         return RiskFactorResult(
             factor_name="financial_impact",
             category="AMOUNT_MISSING",
-            score=_scale(Decimal("20") / Decimal("30"), max_score),
+            score=max_score,
             max_score=max_score,
             reason_code="FINANCIAL_AMOUNT_MISSING",
-            explanation="Financial action is missing a numeric amount.",
+            explanation=(
+                "Financial action is missing a numeric amount; scored conservatively at maximum."
+            ),
         )
 
     amount = _to_strict_decimal(requested_payload["amount"])
