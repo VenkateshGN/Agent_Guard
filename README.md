@@ -6,7 +6,7 @@
 
 AgentGuard independently evaluates AI agent actions before execution, verifies actual outcomes after execution, diagnoses failures deterministically, and governs safe recovery strategies.
 
-## Current Status: Weeks 1–7 Pushed (`90789d4`) · Week 8 Showcase on `week8-e2e-showcase`
+## Current Status: Weeks 1–8 Merged to `master` (PR #1, `f12d11b`)
 
 | Milestone | Status | Summary |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ AgentGuard independently evaluates AI agent actions before execution, verifies a
 | **Week 5** | Committed (`fcc0fae`) | Migration `0004` (`c4d9e8f1a2b3`), deterministic Failure Diagnosis Engine (`app/modules/diagnosis/`), Recovery Policy Evaluator & `RecoveryDecisionService` (`app/modules/recovery/`), cancellation-race fix, reconciliation completion hook, and E2E failure-injection suite. |
 | **Week 6** | Pushed (`439f936`–`e900dfd`) | Standalone Python SDK (`sdk/python/agentguard/`), LangGraph integration (`integrations/langgraph/`), 12 read-only dashboard APIs (`/api/v1/dashboard/*`), and React + TypeScript + Vite dashboard (`frontend/`). |
 | **Week 7** | Pushed (`0729abc`–`90789d4`) | OIDC/JWT + RBAC, subprocess hard-timeout isolation, `StripeRefundTestAdapter` (Test Mode only), Redis distributed rate limiting, durable PostgreSQL background worker (`background_jobs`, migration `d7f2a9c4b1e8`), OpenTelemetry + Prometheus, and Docker deployment docs. |
-| **Week 8** | Uncommitted on `week8-e2e-showcase` | E2E architecture ([docs/week8-end-to-end-demo-architecture.md](docs/week8-end-to-end-demo-architecture.md)), external LangGraph refund agent (`examples/langgraph_refund_agent/`), API/worker registry consistency fix, deterministic loopback Stripe-compatible provider (`examples/local_stripe_provider/`), Scenarios A / B1 / B2, unified chronological dashboard timeline, and PowerShell demo guide ([docs/week8-end-to-end-demo-guide.md](docs/week8-end-to-end-demo-guide.md)). |
+| **Week 8** | Merged via PR #1 (`f12d11b`) | E2E architecture ([docs/week8-end-to-end-demo-architecture.md](docs/week8-end-to-end-demo-architecture.md)), external LangGraph refund agent (`examples/langgraph_refund_agent/`), API/worker registry consistency fix, deterministic loopback Stripe-compatible provider (`examples/local_stripe_provider/`), Scenarios A / B1 / B2, unified chronological dashboard timeline, and PowerShell demo guide ([docs/week8-end-to-end-demo-guide.md](docs/week8-end-to-end-demo-guide.md)). Backend regression verified at `577 passed, 1 skipped` (opt-in live Stripe Test Mode). `week8-e2e-showcase` preserved at `d645251`. |
 
 > **Reliability & Security Note:** AgentGuard does **not** claim universal guaranteed exactly-once execution across arbitrary external systems. It prevents accidental duplicate calls via caller/internal idempotency separation, isolated subprocess hard timeouts, fail-closed `UNKNOWN` handling, conservative adapter capabilities (`supports_authoritative_absence = False` for Stripe), reconciliation before retry, and safe escalation when outcomes cannot be proven. Live Stripe keys (`sk_live_` / `rk_live_`) are hard-rejected.
 
@@ -38,20 +38,27 @@ See [docs/week8-end-to-end-demo-guide.md](docs/week8-end-to-end-demo-guide.md) f
 # Copy environment template and configure DATABASE_URL, API_KEY_PEPPER, REVIEWER_API_KEY
 Copy-Item .env.example .env
 
-# Install backend dependencies with uv (Python 3.12)
+# Install backend dependencies with uv (Python 3.12).
+# Plain `uv sync` installs the minimal core backend; `--group integrations` adds locked
+# optional dependencies (including LangGraph) required for the full pytest suite.
 uv python install 3.12
-uv sync
+uv sync --group integrations
 
 # Start PostgreSQL 16 (localhost:5433) and Redis 7 (localhost:6379)
 docker compose up -d
 docker compose ps
 
-# Apply migrations and verify Alembic head
+# Apply migrations to a fresh or outdated database, then verify the active Alembic revision
+uv run alembic upgrade head
 uv run alembic current
 
 # Start FastAPI
 uv run uvicorn app.main:app --reload
 ```
+
+> `uv run alembic upgrade head` applies all pending migrations (expected head: `d7f2a9c4b1e8`, 12 tables). `uv run alembic current` verifies the resulting database revision.
+>
+> **Optional Docker Compose `worker` profile:** `docker-compose.yml` also defines an opt-in `worker` service (`docker compose --profile worker up -d worker`, container `agentguard-worker`) that runs `app.workers.main` in Docker. It is **not** required when running the worker natively with `uv run python -m app.workers.main`. It pulls the floating `ghcr.io/astral-sh/uv:python3.12-bookworm-slim` image, so GHCR registry access is required on first start.
 
 Endpoints once running:
 - Liveness: `http://127.0.0.1:8000/health`
@@ -60,13 +67,17 @@ Endpoints once running:
 
 ### 2. Python SDK & LangGraph Integration
 
+Install the editable SDK **after** `uv sync --group integrations` (running `uv sync` afterwards removes unmanaged editable packages from `.venv`):
+
 ```powershell
-# Install the SDK in editable mode (see docs/week6-python-sdk.md)
+# 1. Sync locked backend + optional integration dependencies (including LangGraph)
+uv sync --group integrations
+
+# 2. Install the standalone SDK in editable mode (see docs/week6-python-sdk.md)
 uv pip install -e ./sdk/python
 
-# Install locked optional integration dependencies (including LangGraph) reproducibly.
-# Plain `uv sync` keeps core backend minimal; `--group integrations` adds LangGraph.
-uv sync --group integrations
+# 3. Verify the editable SDK import succeeds
+uv run python -c "import agentguard; print('AgentGuard SDK import successful')"
 ```
 
 > See [docs/week6-final-integration-review.md](docs/week6-final-integration-review.md) for the full dependency reproducibility analysis and recommended packaging fix.
@@ -80,6 +91,8 @@ npm run dev     # http://localhost:5173 (proxies /api, /health, /ready to 127.0.
 ```
 
 Sign in with your configured `REVIEWER_API_KEY` and a valid `X-Reviewer-ID`. Credentials are held strictly in memory for the current browser tab.
+
+> **Dashboard Auth Mode Note:** The React login UI currently supports `REVIEWER_AUTH_MODE=legacy_shared_key` or `hybrid` (`X-Reviewer-Key` + `X-Reviewer-ID`). `oidc`-only mode is not yet implemented in the frontend login flow.
 
 ## Administrator Provisioning CLI
 
@@ -96,7 +109,7 @@ uv run python -m app.cli revoke-key --key-id <KEY_UUID>
 
 ## Testing & Quality Checks
 
-### Backend (requires healthy PostgreSQL 16)
+### Backend (requires healthy PostgreSQL 16 and `uv sync --group integrations`)
 
 ```powershell
 uv run ruff check .
