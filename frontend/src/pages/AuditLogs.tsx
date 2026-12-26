@@ -28,6 +28,7 @@ export function AuditLogs() {
   const [createdTo, setCreatedTo] = useState("");
   const [offset, setOffset] = useState(0);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [chronological, setChronological] = useState(false);
 
   const query = useDashboardQuery(
     (creds, signal) =>
@@ -139,6 +140,22 @@ export function AuditLogs() {
         </div>
       </div>
 
+      {query.data && query.data.items.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <span>
+            Showing {query.data.items.length} of {query.data.total} events (
+            {chronological ? "oldest first on page" : "newest first from API"}).
+          </span>
+          <button
+            type="button"
+            onClick={() => setChronological((prev) => !prev)}
+            className="rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-slate-200 hover:bg-card-hover"
+          >
+            Sort: {chronological ? "Chronological (ASC)" : "Newest first (DESC)"}
+          </button>
+        </div>
+      )}
+
       {query.loading && !query.data ? (
         <LoadingState label="Loading audit logs…" />
       ) : query.error ? (
@@ -156,6 +173,7 @@ export function AuditLogs() {
                 <thead className="border-b border-border bg-surface uppercase tracking-wider text-slate-400">
                   <tr>
                     <th className="w-8 px-3 py-3" aria-label="Expand metadata" />
+                    <th className="px-4 py-3">Scope</th>
                     <th className="px-4 py-3">Event Type</th>
                     <th className="px-4 py-3">Actor</th>
                     <th className="px-4 py-3">Action ID</th>
@@ -164,8 +182,19 @@ export function AuditLogs() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {query.data.items.map((ev) => {
+                  {(chronological
+                    ? [...query.data.items].sort((a, b) => {
+                        const ta = Date.parse(a.created_at);
+                        const tb = Date.parse(b.created_at);
+                        if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
+                          return ta - tb;
+                        }
+                        return a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+                      })
+                    : query.data.items
+                  ).map((ev) => {
                     const isOpen = expandedId === ev.id;
+                    const scope = ev.execution_id ? "EXECUTION" : "ACTION";
                     return (
                       <Fragment key={ev.id}>
                         <tr
@@ -178,6 +207,11 @@ export function AuditLogs() {
                             ) : (
                               <ChevronRight className="h-4 w-4" aria-hidden="true" />
                             )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <StatusBadge tone={scope === "ACTION" ? "indigo" : "sky"} showDot={false}>
+                              {scope}
+                            </StatusBadge>
                           </td>
                           <td className="px-4 py-3 font-mono text-indigo-300">{ev.event_type}</td>
                           <td className="px-4 py-3">
@@ -203,7 +237,7 @@ export function AuditLogs() {
                         </tr>
                         {isOpen && (
                           <tr className="bg-surface/80">
-                            <td colSpan={6} className="px-6 py-4">
+                            <td colSpan={7} className="px-6 py-4">
                               <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                                 Sanitized Metadata
                               </div>

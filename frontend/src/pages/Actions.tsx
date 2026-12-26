@@ -4,11 +4,14 @@ import { Link } from "react-router-dom";
 import { dashboardApi } from "../api/dashboard";
 import type { ActionState } from "../api/types";
 import { DetailDrawer } from "../components/common/DetailDrawer";
+import { LifecycleTimeline } from "../components/common/LifecycleTimeline";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateViews";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { Pagination } from "../components/tables/Pagination";
 import { useDashboardQuery } from "../hooks/useDashboardQuery";
 import { formatTimestamp, toIsoOrUndefined, truncateId } from "../utils/format";
+import { redactSensitiveText } from "../utils/redact";
+import { mergeLifecycleTimeline } from "../utils/timeline";
 
 const PAGE_LIMIT = 20;
 const ACTION_STATUSES: ActionState[] = [
@@ -267,9 +270,15 @@ export function Actions() {
                 {detailQuery.data.description && (
                   <div className="col-span-2">
                     <div className="text-slate-400">Description</div>
-                    <p className="mt-1 text-slate-200">{detailQuery.data.description}</p>
+                    <p className="mt-1 text-slate-200">
+                      {redactSensitiveText(detailQuery.data.description)}
+                    </p>
                   </div>
                 )}
+                <div className="col-span-2 text-[11px] text-slate-500">
+                  Raw request payload and idempotency keys are excluded by AgentGuard&apos;s API
+                  allowlist.
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -378,27 +387,11 @@ export function Actions() {
 
               <div>
                 <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Recent Audit Events ({detailQuery.data.audit_events.length})
+                  Chronological Audit Events ({detailQuery.data.audit_events.length})
                 </h3>
-                {detailQuery.data.audit_events.length === 0 ? (
-                  <p className="text-slate-500">No audit events recorded.</p>
-                ) : (
-                  <ul className="divide-y divide-border rounded-xl border border-border bg-card">
-                    {detailQuery.data.audit_events.map((ev) => (
-                      <li key={ev.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <div>
-                          <div className="font-mono text-slate-200">{ev.event_type}</div>
-                          <div className="text-[11px] text-slate-400">
-                            {ev.actor_type} {ev.actor_id ? `· ${ev.actor_id}` : ""}
-                          </div>
-                        </div>
-                        <span className="text-[11px] text-slate-500">
-                          {formatTimestamp(ev.created_at)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <LifecycleTimeline
+                  entries={mergeLifecycleTimeline(detailQuery.data.audit_events, [])}
+                />
               </div>
             </div>
           )

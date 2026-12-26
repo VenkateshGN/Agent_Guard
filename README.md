@@ -6,7 +6,7 @@
 
 AgentGuard independently evaluates AI agent actions before execution, verifies actual outcomes after execution, diagnoses failures deterministically, and governs safe recovery strategies.
 
-## Current Status: Weeks 1–6 Complete (Pending Week 6 Git Checkpoint)
+## Current Status: Weeks 1–7 Pushed (`90789d4`) · Week 8 Showcase on `week8-e2e-showcase`
 
 | Milestone | Status | Summary |
 | --- | --- | --- |
@@ -14,22 +14,21 @@ AgentGuard independently evaluates AI agent actions before execution, verifies a
 | **Week 2** | Committed (`0c25df3`, `10b34c6`) | Peppered HMAC-SHA256 API keys, Agent Integration Gateway (`/api/v1/agents/me`, `/api/v1/actions`), append-only `AuditRepository`, security hardening, and provisioning CLI (`app/cli.py`). |
 | **Week 3** | Committed (`8f230b2`) | Action Safety, Policy Evaluation, Risk Assessment, Evaluation Orchestrator, and Human Approval Manager ([docs/week3-architecture.md](docs/week3-architecture.md)). |
 | **Week 4** | Committed (`3594a4a`) | Three-phase Execution Controller, Outcome Verification, Stale-Attempt Detection, and Reconciliation ([docs/week4-execution-architecture.md](docs/week4-execution-architecture.md)). |
-| **Week 5** | Committed (`fcc0fae`) | Migration `0004` (head `c4d9e8f1a2b3`), deterministic Failure Diagnosis Engine (`app/modules/diagnosis/`), Recovery Policy Evaluator & `RecoveryDecisionService` (`app/modules/recovery/`), cancellation-race fix, reconciliation completion hook, and E2E failure-injection suite. |
-| **Week 6A** | Implemented (uncommitted) | Standalone Python SDK under `sdk/python/agentguard/` ([docs/week6-python-sdk.md](docs/week6-python-sdk.md)). |
-| **Week 6B** | Implemented (uncommitted) | LangGraph protected-tool & node integration under `integrations/langgraph/` ([docs/week6-langgraph-integration.md](docs/week6-langgraph-integration.md)). |
-| **Week 6C** | Implemented (uncommitted) | Read-only administrative dashboard backend APIs — 12 `GET` routes under `/api/v1/dashboard/*` ([docs/week6-dashboard-backend.md](docs/week6-dashboard-backend.md)). |
-| **Week 6D** | Implemented (uncommitted) | React + TypeScript + Vite + Tailwind + Recharts administrative dashboard under `frontend/` ([docs/week6-dashboard-frontend.md](docs/week6-dashboard-frontend.md)). |
-| **Week 6E** | Complete (review & docs) | Full integration review, dependency reproducibility analysis, security & production-readiness assessment ([docs/week6-final-integration-review.md](docs/week6-final-integration-review.md)). |
+| **Week 5** | Committed (`fcc0fae`) | Migration `0004` (`c4d9e8f1a2b3`), deterministic Failure Diagnosis Engine (`app/modules/diagnosis/`), Recovery Policy Evaluator & `RecoveryDecisionService` (`app/modules/recovery/`), cancellation-race fix, reconciliation completion hook, and E2E failure-injection suite. |
+| **Week 6** | Pushed (`439f936`–`e900dfd`) | Standalone Python SDK (`sdk/python/agentguard/`), LangGraph integration (`integrations/langgraph/`), 12 read-only dashboard APIs (`/api/v1/dashboard/*`), and React + TypeScript + Vite dashboard (`frontend/`). |
+| **Week 7** | Pushed (`0729abc`–`90789d4`) | OIDC/JWT + RBAC, subprocess hard-timeout isolation, `StripeRefundTestAdapter` (Test Mode only), Redis distributed rate limiting, durable PostgreSQL background worker (`background_jobs`, migration `d7f2a9c4b1e8`), OpenTelemetry + Prometheus, and Docker deployment docs. |
+| **Week 8** | Uncommitted on `week8-e2e-showcase` | E2E architecture ([docs/week8-end-to-end-demo-architecture.md](docs/week8-end-to-end-demo-architecture.md)), external LangGraph refund agent (`examples/langgraph_refund_agent/`), API/worker registry consistency fix, deterministic loopback Stripe-compatible provider (`examples/local_stripe_provider/`), Scenarios A / B1 / B2, unified chronological dashboard timeline, and PowerShell demo guide ([docs/week8-end-to-end-demo-guide.md](docs/week8-end-to-end-demo-guide.md)). |
 
-> **MVP Scope Note:** Execution uses an in-memory `MockExecutionAdapter` only. Shared `REVIEWER_API_KEY` authentication with caller-asserted `X-Reviewer-ID` is an MVP control (not production-grade individual identity / RBAC). `COMPENSATE` execution and scheduled `WAIT` wakeups are deferred.
+> **Reliability & Security Note:** AgentGuard does **not** claim universal guaranteed exactly-once execution across arbitrary external systems. It prevents accidental duplicate calls via caller/internal idempotency separation, isolated subprocess hard timeouts, fail-closed `UNKNOWN` handling, conservative adapter capabilities (`supports_authoritative_absence = False` for Stripe), reconciliation before retry, and safe escalation when outcomes cannot be proven. Live Stripe keys (`sk_live_` / `rk_live_`) are hard-rejected.
 
 ## Architecture Overview
 
-- **Backend (modular monolith):** FastAPI, Pydantic v2, synchronous SQLAlchemy 2.0, Alembic (`c4d9e8f1a2b3`), PostgreSQL 16 (host port `5433`), Redis 7 (provisioned, port `6379`).
-- **External Integrations:** Python SDK (`sdk/python/agentguard/`, `httpx` + `pydantic`), LangGraph wrapper (`integrations/langgraph/`), runnable examples in `examples/`.
-- **Admin Dashboard:** React 18, TypeScript, Vite 6, Tailwind CSS 3, Recharts 2, React Router 6, Lucide React (`frontend/`). Read-only observability backed by `/api/v1/dashboard/*`.
+- **Backend (modular monolith):** FastAPI, Pydantic v2, synchronous SQLAlchemy 2.0, Alembic (`d7f2a9c4b1e8`, 12 tables), PostgreSQL 16 (host port `5433`), Redis 7 (distributed Lua fixed-window rate limiting, port `6379`).
+- **Execution & Recovery:** Subprocess-isolated execution runner (`app/modules/execution/isolation/`), `StripeRefundTestAdapter` (Test Mode only), dynamic settings-driven `build_adapter_registry(get_settings())` shared across API routers and the durable PostgreSQL worker (`app/workers/main.py`).
+- **External Integrations:** Python SDK (`sdk/python/agentguard/`), LangGraph wrapper (`integrations/langgraph/`), external refund agent (`examples/langgraph_refund_agent/`), and deterministic local Stripe-compatible test provider (`examples/local_stripe_provider/`).
+- **Admin Dashboard:** React 18, TypeScript, Vite 6, Tailwind CSS 3, Recharts 2, React Router 6, Lucide React (`frontend/`). Read-only observability with unified chronological `ACTION` + `EXECUTION` lifecycle timeline and explicit `UNKNOWN` vs `FAILED` vs `TIMEOUT` vs `VERIFIED` state semantics.
 
-See [docs/week6-final-integration-review.md](docs/week6-final-integration-review.md) for the complete end-to-end Mermaid architecture diagram and release readiness assessment.
+See [docs/week8-end-to-end-demo-guide.md](docs/week8-end-to-end-demo-guide.md) for the complete Windows PowerShell end-to-end demo walkthrough.
 
 ## Local Setup (Windows PowerShell)
 
@@ -125,3 +124,8 @@ npm run build
 - [docs/week6-dashboard-backend.md](docs/week6-dashboard-backend.md) — Dashboard Backend APIs
 - [docs/week6-dashboard-frontend.md](docs/week6-dashboard-frontend.md) — React + TypeScript Dashboard
 - [docs/week6-final-integration-review.md](docs/week6-final-integration-review.md) — Step 6E Final Integration Review & Release Readiness
+- [docs/week7-production-readiness-architecture.md](docs/week7-production-readiness-architecture.md) — Week 7 Production Readiness Architecture
+- [docs/week7-production-readiness-final-review.md](docs/week7-production-readiness-final-review.md) — Week 7 Final Hardening Review
+- [docs/production-deployment-guide.md](docs/production-deployment-guide.md) — Docker & Nginx Production Deployment Guide
+- [docs/week8-end-to-end-demo-architecture.md](docs/week8-end-to-end-demo-architecture.md) — Week 8 End-to-End Demo Architecture
+- [docs/week8-end-to-end-demo-guide.md](docs/week8-end-to-end-demo-guide.md) — Week 8 Windows PowerShell Demo Guide

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import { dashboardApi } from "../api/dashboard";
 import type { ExecutionState } from "../api/types";
+import { OutcomeSemanticsLegend } from "../components/common/LifecycleTimeline";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/StateViews";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { Pagination } from "../components/tables/Pagination";
@@ -196,6 +197,8 @@ export function Executions() {
           </div>
         )
       )}
+
+      <OutcomeSemanticsLegend />
     </div>
   );
 }
