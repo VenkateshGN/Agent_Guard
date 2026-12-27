@@ -125,6 +125,7 @@ class Settings(BaseSettings):
     worker_max_concurrency: int = Field(default=4, ge=1, le=32)
     worker_lease_duration_seconds: float = Field(default=60.0, ge=5.0, le=3600.0)
     worker_lease_renewal_interval_seconds: float = Field(default=20.0, ge=1.0, le=1800.0)
+    worker_max_job_lifetime_seconds: float = Field(default=600.0, ge=10.0, le=86_400.0)
     worker_max_job_attempts: int = Field(default=3, ge=1, le=20)
     worker_backoff_base_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
     worker_backoff_max_seconds: float = Field(default=300.0, ge=1.0, le=86_400.0)
@@ -290,12 +291,29 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_execution_ipc_settings(self) -> "Settings":
+        """Ensure IPC request buffer fits accepted payload + context + envelope overhead."""
+        min_request_bytes = self.action_payload_max_bytes + self.action_context_max_bytes + 4096
+        if self.execution_ipc_max_request_bytes < min_request_bytes:
+            raise ValueError(
+                "EXECUTION_IPC_MAX_REQUEST_BYTES must be at least "
+                "ACTION_PAYLOAD_MAX_BYTES + ACTION_CONTEXT_MAX_BYTES + 4096 "
+                f"({min_request_bytes})."
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_worker_settings(self) -> "Settings":
-        """Ensure worker lease renewal < lease duration and backoff max >= base."""
+        """Ensure worker lease renewal < lease duration, bounded lifetime, and backoff ordering."""
         if self.worker_lease_renewal_interval_seconds >= self.worker_lease_duration_seconds:
             raise ValueError(
                 "WORKER_LEASE_RENEWAL_INTERVAL_SECONDS must be strictly less than "
                 "WORKER_LEASE_DURATION_SECONDS."
+            )
+        if self.worker_max_job_lifetime_seconds <= self.worker_lease_renewal_interval_seconds:
+            raise ValueError(
+                "WORKER_MAX_JOB_LIFETIME_SECONDS must be strictly greater than "
+                "WORKER_LEASE_RENEWAL_INTERVAL_SECONDS."
             )
         if self.worker_backoff_max_seconds < self.worker_backoff_base_seconds:
             raise ValueError("WORKER_BACKOFF_MAX_SECONDS must be >= WORKER_BACKOFF_BASE_SECONDS.")

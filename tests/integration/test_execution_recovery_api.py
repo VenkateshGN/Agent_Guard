@@ -509,14 +509,13 @@ def test_reconciliation_absent_capability_matrix_and_backoff(
             assert body["execution_status"] == ExecutionState.UNKNOWN.value
             assert body["action_status"] == ActionState.EXECUTING.value
 
-            # Non-authoritative ABSENT (downgraded to INDETERMINATE) enforces backoff on repeat.
-            if expected_outcome is ReconciliationOutcome.INDETERMINATE:
-                res_repeat = client.post(
-                    f"/api/v1/executions/{exec_id}/reconcile",
-                    headers=_OPS_HEADERS,
-                )
-                assert res_repeat.status_code == 409
-                assert res_repeat.json()["error"]["code"] == "RECONCILIATION_BACKOFF_ACTIVE"
+            # Both INDETERMINATE and authoritative ABSENT enforce backoff on immediate repeat.
+            res_repeat = client.post(
+                f"/api/v1/executions/{exec_id}/reconcile",
+                headers=_OPS_HEADERS,
+            )
+            assert res_repeat.status_code == 409
+            assert res_repeat.json()["error"]["code"] == "RECONCILIATION_BACKOFF_ACTIVE"
 
         with get_session_factory()() as session:
             ex = session.get(Execution, exec_id)

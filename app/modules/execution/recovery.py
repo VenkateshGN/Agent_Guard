@@ -66,13 +66,19 @@ class StaleAttemptDetector:
             )
 
         settings = self._get_settings()
-        stale_window = timedelta(
-            seconds=settings.execution_timeout_seconds + settings.stale_attempt_grace_seconds
-        )
         now = utc_now()
+        grace = settings.stale_attempt_grace_seconds
+        default_cutoff = now - timedelta(seconds=float(settings.execution_timeout_seconds) + grace)
+        adapter_cutoffs = {
+            adapter_name: now - timedelta(seconds=float(timeout_sec) + grace)
+            for adapter_name, timeout_sec in sorted(
+                settings.execution_adapter_timeout_overrides.items()
+            )
+        }
         candidates = self._repo.list_stale_started_attempts(
             session,
-            cutoff=now - stale_window,
+            cutoff=default_cutoff,
+            adapter_cutoffs=adapter_cutoffs,
             limit=limit,
         )
         marked_execution_ids: list[UUID] = []
@@ -101,6 +107,19 @@ class StaleAttemptDetector:
                     continue
 
                 item_now = utc_now()
+                adapter_name = (
+                    attempt.request_metadata.get("adapter")
+                    if isinstance(attempt.request_metadata, dict)
+                    else None
+                )
+                timeout_seconds = (
+                    settings.resolve_execution_timeout(adapter_name)
+                    if isinstance(adapter_name, str) and adapter_name
+                    else float(settings.execution_timeout_seconds)
+                )
+                stale_window = timedelta(
+                    seconds=timeout_seconds + settings.stale_attempt_grace_seconds
+                )
                 if (
                     attempt.status != ExecutionAttemptStatus.STARTED.value
                     or attempt.started_at >= item_now - stale_window

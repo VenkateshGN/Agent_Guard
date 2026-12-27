@@ -416,12 +416,16 @@ class StripeRefundTestAdapter:
         *,
         idempotency_key: str,  # noqa: ARG002 — Stripe lookup requires known refund ID
         external_reference: str | None,
+        timeout_seconds: float | None = None,
     ) -> ReconciliationOutcome:
         """Reconcile strictly via known Stripe refund ID; NEVER returns ABSENT."""
         if not external_reference or not _REFUND_ID_PATTERN.fullmatch(external_reference):
             return ReconciliationOutcome.INDETERMINATE
 
-        state, refund = self._retrieve_refund(external_reference)
+        state, refund = self._retrieve_refund(
+            external_reference,
+            timeout_override=timeout_seconds,
+        )
         if state != "found" or refund is None:
             return ReconciliationOutcome.INDETERMINATE
 

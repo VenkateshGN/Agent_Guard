@@ -105,6 +105,7 @@ class JobProcessor:
             job=job,
             renew_fn=self._renew,
             interval_seconds=self._settings.worker_lease_renewal_interval_seconds,
+            max_lifetime_seconds=self._settings.worker_max_job_lifetime_seconds,
         )
         heartbeat.start()
 
@@ -142,7 +143,7 @@ class JobProcessor:
             # Deferred WAIT job woken slightly early -> schedule safely without burning retries.
             if result.retry_after_seconds is not None:
                 with self._session_factory() as session:
-                    updated = self._job_repo.retry_job(
+                    updated = self._job_repo.defer_job(
                         session,
                         job=job,
                         delay_seconds=result.retry_after_seconds,

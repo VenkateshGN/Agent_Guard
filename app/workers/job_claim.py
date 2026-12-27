@@ -290,6 +290,44 @@ class BackgroundJobRepository:
         session.commit()
         return updated is not None
 
+    def defer_job(
+        self,
+        session: Session,
+        *,
+        job: ClaimedJob,
+        delay_seconds: float,
+        error_code: str,
+        error_summary: str,
+    ) -> bool:
+        """Defer a prematurely woken job without consuming retry budget or rewinding generation."""
+        validate_job_transition(BackgroundJobStatus.RUNNING, BackgroundJobStatus.RETRY_WAIT)
+        db_now = session.execute(select(func.now())).scalar_one()
+        next_at = db_now + timedelta(seconds=max(0.0, delay_seconds))
+        stmt = (
+            update(BackgroundJob)
+            .where(
+                BackgroundJob.id == job.id,
+                BackgroundJob.status == BackgroundJobStatus.RUNNING.value,
+                BackgroundJob.claimed_by == job.claimed_by,
+                BackgroundJob.claim_generation == job.claim_generation,
+            )
+            .values(
+                status=BackgroundJobStatus.RETRY_WAIT.value,
+                claimed_by=None,
+                claimed_at=None,
+                lease_expires_at=None,
+                attempt_count=func.greatest(BackgroundJob.attempt_count - 1, 0),
+                next_attempt_at=next_at,
+                last_error_code=sanitize_error_code(error_code),
+                last_error_summary=sanitize_error_summary(error_summary),
+                updated_at=db_now,
+            )
+            .returning(BackgroundJob.id)
+        )
+        updated = session.execute(stmt).scalar_one_or_none()
+        session.commit()
+        return updated is not None
+
     def dead_letter_job(
         self,
         session: Session,

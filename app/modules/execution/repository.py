@@ -8,10 +8,11 @@ Invariants:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.enums import ExecutionAttemptStatus, ExecutionState
@@ -212,16 +213,38 @@ class ExecutionRepository:
         *,
         cutoff: datetime,
         limit: int,
+        adapter_cutoffs: Mapping[str, datetime] | None = None,
     ) -> list[tuple[UUID, UUID, UUID]]:
-        """Return (action_id, execution_id, attempt_id) for stale STARTED attempts."""
+        """Return (action_id, execution_id, attempt_id) for stale STARTED attempts.
+
+        Pushes per-adapter staleness cutoffs into PostgreSQL against JSONB
+        ``request_metadata['adapter']`` before ``LIMIT`` and orders oldest-first so
+        non-stale default/long-timeout attempts cannot starve shorter-timeout attempts.
+        """
+        if adapter_cutoffs:
+            adapter_expr = ExecutionAttempt.request_metadata["adapter"].astext
+            cutoff_expr = case(
+                *(
+                    (adapter_expr == name, adapter_cutoff)
+                    for name, adapter_cutoff in adapter_cutoffs.items()
+                ),
+                else_=cutoff,
+            )
+        else:
+            cutoff_expr = cutoff
+
         stmt = (
             select(Execution.action_id, ExecutionAttempt.execution_id, ExecutionAttempt.id)
             .join(Execution, Execution.id == ExecutionAttempt.execution_id)
             .where(
                 ExecutionAttempt.status == ExecutionAttemptStatus.STARTED.value,
-                ExecutionAttempt.started_at < cutoff,
+                ExecutionAttempt.started_at < cutoff_expr,
             )
-            .order_by(ExecutionAttempt.execution_id.asc(), ExecutionAttempt.id.asc())
+            .order_by(
+                ExecutionAttempt.started_at.asc(),
+                ExecutionAttempt.execution_id.asc(),
+                ExecutionAttempt.id.asc(),
+            )
             .limit(limit)
         )
         return [(row[0], row[1], row[2]) for row in session.execute(stmt).all()]
@@ -277,6 +300,25 @@ class ExecutionRepository:
             .where(
                 AuditEvent.execution_id == execution_id,
                 AuditEvent.event_type == event_type,
+            )
+            .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+            .limit(1)
+        )
+        return session.execute(stmt).scalar_one_or_none()
+
+    def get_latest_audit_event_by_types(
+        self,
+        session: Session,
+        *,
+        execution_id: UUID,
+        event_types: tuple[str, ...],
+    ) -> AuditEvent | None:
+        """Return the most recent audit event matching any type in ``event_types``."""
+        stmt = (
+            select(AuditEvent)
+            .where(
+                AuditEvent.execution_id == execution_id,
+                AuditEvent.event_type.in_(event_types),
             )
             .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
             .limit(1)

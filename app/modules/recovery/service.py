@@ -966,15 +966,23 @@ class RecoveryDecisionService:
                 error=execution.error,
             )
             settings = self._get_settings()
+            adapter_name = (
+                latest_attempt.request_metadata.get("adapter")
+                if latest_attempt is not None and isinstance(latest_attempt.request_metadata, dict)
+                else None
+            )
+            timeout_seconds = (
+                settings.resolve_execution_timeout(adapter_name)
+                if isinstance(adapter_name, str) and adapter_name
+                else float(settings.execution_timeout_seconds)
+            )
             ev = FailureEvidenceCollector().collect(
                 action=eval_action,
                 execution=eval_execution,
                 attempts=attempts,
                 audit_events=audit_events,
                 now=now,
-                stale_after_seconds=float(
-                    settings.execution_timeout_seconds + settings.stale_attempt_grace_seconds
-                ),
+                stale_after_seconds=float(timeout_seconds + settings.stale_attempt_grace_seconds),
             )
             cls = FailureClassifier().classify(ev)
             analysis = FailureCauseAnalyzer().analyze(ev, cls)
