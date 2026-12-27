@@ -33,7 +33,7 @@ See `.env.example` for full commented defaults. Required production variables:
 - `REVIEWER_AUTH_MODE=oidc`, `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL`
 - `METRICS_ENABLED=true`, `METRICS_AUTH_TOKEN` (≥ 32 chars; required when enabled in prod)
 - `CORS_ALLOWED_ORIGINS` (explicit JSON allowlist; wildcard `*` rejected with `CORS_ALLOW_CREDENTIALS=true`)
-- `TRUSTED_PROXY_CIDRS` (e.g., `["10.0.0.0/8"]`; empty = ignore all forwarding headers)
+- `TRUSTED_PROXY_CIDRS` (defaults in `docker-compose.prod.yml` to the pinned Nginx edge IP `["172.28.0.10/32"]`; wildcard networks `*`, `0.0.0.0/0`, `::/0` are rejected; empty = ignore all forwarding headers). Uvicorn runs with `--no-proxy-headers` so `client_ip_identifier()` receives the real TCP peer and is the single authoritative `X-Forwarded-For` parser; TLS terminates at Nginx and the application does not consume `X-Forwarded-Proto`.
 - `OTEL_ENABLED=true`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SAMPLE_RATIO` (`OTEL_CONSOLE_EXPORTER` rejected in prod)
 - `STRIPE_REFUND_ADAPTER_ENABLED=false` (Test Mode only in MVP; live `sk_live_`/`rk_live_` keys rejected at startup)
 

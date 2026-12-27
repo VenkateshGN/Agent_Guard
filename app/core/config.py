@@ -368,7 +368,12 @@ class Settings(BaseSettings):
             import ipaddress
 
             for cidr in self.trusted_proxy_cidrs:
-                ipaddress.ip_network(cidr, strict=False)
+                network = ipaddress.ip_network(cidr, strict=False)
+                if network.prefixlen == 0:
+                    raise ValueError(
+                        "TRUSTED_PROXY_CIDRS must not include wildcard networks "
+                        "(0.0.0.0/0 or ::/0)."
+                    )
         return self
 
     def resolve_execution_timeout(self, adapter_name: str) -> float:
