@@ -23,6 +23,7 @@ from app.modules.execution.isolation.exceptions import ProtocolValidationError
 
 PROTOCOL_VERSION = "1.0"
 SUPPORTED_OPERATIONS: frozenset[str] = frozenset({"execute"})
+MAX_JSON_DEPTH = 32  # Must match app.modules.gateway.schemas.MAX_JSON_DEPTH.
 _ADAPTER_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 _CORRELATION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9._:/-]{1,128}$")
 _ACTION_TYPE_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$")
@@ -30,7 +31,7 @@ _ACTION_TYPE_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$")
 
 def _ensure_json_compatible(value: Any, *, depth: int = 0) -> None:
     """Reject non-JSON-native values (defends against unexpected Python objects)."""
-    if depth > 16:
+    if depth > MAX_JSON_DEPTH:
         raise ProtocolValidationError("Protocol payload nesting depth exceeded.")
     if value is None or isinstance(value, (bool, int, float, str)):
         if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
@@ -180,7 +181,12 @@ def encode_request(request: SubprocessExecutionRequest, *, max_bytes: int) -> by
     """Validate and UTF-8 JSON-encode a subprocess request within ``max_bytes``."""
     request.validate_protocol_invariants()
     try:
-        raw = json.dumps(request.model_dump(mode="json"), allow_nan=False).encode("utf-8")
+        raw = json.dumps(
+            request.model_dump(mode="json"),
+            allow_nan=False,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ProtocolValidationError("Failed to serialize IPC request as strict JSON.") from exc
     if len(raw) > max_bytes:
@@ -210,7 +216,12 @@ def encode_response(response: SubprocessExecutionResponse, *, max_bytes: int) ->
     """Validate and UTF-8 JSON-encode a subprocess response within ``max_bytes``."""
     response.validate_protocol_invariants()
     try:
-        raw = json.dumps(response.model_dump(mode="json"), allow_nan=False).encode("utf-8")
+        raw = json.dumps(
+            response.model_dump(mode="json"),
+            allow_nan=False,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ProtocolValidationError("Failed to serialize IPC response as strict JSON.") from exc
     if len(raw) > max_bytes:

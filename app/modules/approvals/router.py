@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.pagination import MAX_PAGE_OFFSET
 from app.core.rate_limit.dependencies import enforce_rate_limit
 from app.core.rate_limit.policies import RateLimitScope
 from app.core.rbac import Permission
@@ -42,13 +43,19 @@ _approval_service = ApprovalService()
     status_code=status.HTTP_200_OK,
 )
 def list_pending_approvals(
+    response: Response,
     limit: int = Query(default=DEFAULT_PENDING_LIMIT, ge=1, le=MAX_PENDING_LIMIT),
-    offset: int = Query(default=0, ge=0),
-    _reviewer: AuthenticatedReviewer = Depends(require_permission(Permission.APPROVAL_READ)),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
+    reviewer: AuthenticatedReviewer = Depends(require_permission(Permission.APPROVAL_READ)),
     _correlation_id: str = Depends(resolve_correlation_id),
     db: Session = Depends(get_db),
 ) -> PendingApprovalListResponse:
     """List active, non-expired PENDING approvals with safe action and risk summaries."""
+    enforce_rate_limit(
+        scope=RateLimitScope.DASHBOARD_READ,
+        identity=f"reviewer:{reviewer.reviewer_id}",
+        response=response,
+    )
     return _approval_service.list_pending(db, limit=limit, offset=offset)
 
 

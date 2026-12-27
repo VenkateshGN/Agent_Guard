@@ -71,7 +71,7 @@ _BENIGN_SUFFIX_TOKENS = frozenset(
 _CREDENTIAL_VALUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("agentguard_api_key", re.compile(r"\bag_(?:dev|stg|prd)_[0-9a-f]{9}\.[A-Za-z0-9_\-]{16,}")),
     ("agentguard_key_prefix", re.compile(r"\bag_(?:dev|stg|prd)_[0-9a-f]{9}\b")),
-    ("secret_key_prefix", re.compile(r"\b(?:sk_live_|sk_test_)[A-Za-z0-9_\-]{12,}")),
+    ("secret_key_prefix", re.compile(r"\b(?:(?:sk|rk)_(?:live|test)_|whsec_)[A-Za-z0-9_\-]{12,}")),
     ("github_token", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("slack_token", re.compile(r"\bxox[bp]-[A-Za-z0-9\-]{10,}")),

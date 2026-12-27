@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.url_security import validate_outbound_url
+
 AppEnv = Literal["development", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 ReviewerAuthMode = Literal["legacy_shared_key", "hybrid", "oidc"]
@@ -41,7 +43,7 @@ class Settings(BaseSettings):
     database_echo: bool = False
 
     # Redis (distributed rate limiting; supports redis:// and TLS rediss://)
-    redis_url: str = "redis://localhost:6379/0"
+    redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
     redis_password: SecretStr | None = None
     redis_max_connections: int = Field(default=20, ge=1, le=200)
     redis_connect_timeout_seconds: float = Field(default=2.0, ge=0.1, le=30.0)
@@ -62,9 +64,11 @@ class Settings(BaseSettings):
     rate_limit_auth_failure_limit: int = Field(default=20, ge=1, le=10_000)
     rate_limit_auth_failure_window_seconds: int = Field(default=300, ge=1, le=86_400)
     rate_limit_default_submit_fail_mode: Literal["open", "closed"] = "open"
+    rate_limit_auth_failure_agent_fail_mode: Literal["open", "closed"] | None = None
 
     # Gateway security & payload bounds (required pepper; no secret hardcoded in source)
     api_key_pepper: SecretStr
+    max_request_body_bytes: int = Field(default=1_048_576, ge=1_024, le=10_485_760)
     action_payload_max_bytes: int = Field(default=65_536, ge=1_024, le=1_048_576)
     action_context_max_bytes: int = Field(default=16_384, ge=512, le=262_144)
 
@@ -125,6 +129,7 @@ class Settings(BaseSettings):
     worker_max_concurrency: int = Field(default=4, ge=1, le=32)
     worker_lease_duration_seconds: float = Field(default=60.0, ge=5.0, le=3600.0)
     worker_lease_renewal_interval_seconds: float = Field(default=20.0, ge=1.0, le=1800.0)
+    worker_max_job_lifetime_seconds: float = Field(default=600.0, ge=10.0, le=86_400.0)
     worker_max_job_attempts: int = Field(default=3, ge=1, le=20)
     worker_backoff_base_seconds: float = Field(default=5.0, ge=0.1, le=300.0)
     worker_backoff_max_seconds: float = Field(default=300.0, ge=1.0, le=86_400.0)
@@ -141,6 +146,10 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_service_name: str = "agentguard"
     otel_exporter_otlp_endpoint: str | None = None
+    # Explicit opt-in allowing plaintext HTTP OTLP export in staging/production strictly for
+    # trusted internal Docker / in-cluster telemetry collectors. NEVER affects OIDC or Stripe.
+    otel_allow_insecure_http: bool = False
+    otel_exporter_timeout_seconds: float = Field(default=10.0, ge=0.5, le=60.0)
     otel_sample_ratio: float = Field(default=0.1, ge=0.0, le=1.0)
     otel_console_exporter: bool = False
     metrics_enabled: bool = False
@@ -228,14 +237,12 @@ class Settings(BaseSettings):
         for name, raw in url_fields.items():
             if raw is None:
                 continue
-            cleaned = raw.strip()
-            if not cleaned:
-                raise ValueError(f"{name} must not be blank.")
-            if cleaned.startswith("https://"):
-                continue
-            if allow_http and cleaned.startswith("http://"):
-                continue
-            raise ValueError(f"{name} must use https:// in {self.app_env} environments.")
+            validate_outbound_url(
+                raw,
+                name=name,
+                allow_http=allow_http,
+                allow_query=False,
+            )
 
         any_oidc_set = any(
             val is not None and val.strip()
@@ -245,6 +252,8 @@ class Settings(BaseSettings):
             val is not None and val.strip()
             for val in (self.oidc_issuer, self.oidc_audience, self.oidc_jwks_url)
         )
+        if self.app_env == "production" and self.reviewer_auth_mode != "oidc":
+            raise ValueError("REVIEWER_AUTH_MODE must be 'oidc' when APP_ENV=production.")
         if self.reviewer_auth_mode == "oidc" and not all_oidc_set:
             raise ValueError(
                 "oidc_issuer, oidc_audience, and oidc_jwks_url are required when "
@@ -269,25 +278,48 @@ class Settings(BaseSettings):
             if not raw.startswith(("sk_test_", "rk_test_")):
                 raise ValueError("STRIPE_TEST_API_KEY must start with sk_test_ or rk_test_.")
         if self.stripe_refund_adapter_enabled:
+            if self.app_env == "production":
+                raise ValueError(
+                    "STRIPE_REFUND_ADAPTER_ENABLED=true is prohibited in production; "
+                    "StripeRefundTestAdapter is Test Mode only and no live production "
+                    "refund adapter is registered."
+                )
             if self.stripe_test_api_key is None:
                 raise ValueError(
                     "STRIPE_TEST_API_KEY is required when STRIPE_REFUND_ADAPTER_ENABLED=true."
                 )
-            base = self.stripe_api_base_url.strip()
-            allow_http = self.app_env in ("development", "test")
-            if not base.startswith("https://") and not (allow_http and base.startswith("http://")):
-                raise ValueError(
-                    f"STRIPE_API_BASE_URL must use https:// in {self.app_env} environments."
-                )
+            validate_outbound_url(
+                self.stripe_api_base_url,
+                name="STRIPE_API_BASE_URL",
+                allow_http=self.app_env in ("development", "test"),
+                allow_query=False,
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_execution_ipc_settings(self) -> "Settings":
+        """Ensure IPC request buffer fits accepted payload + context + envelope overhead."""
+        min_request_bytes = self.action_payload_max_bytes + self.action_context_max_bytes + 4096
+        if self.execution_ipc_max_request_bytes < min_request_bytes:
+            raise ValueError(
+                "EXECUTION_IPC_MAX_REQUEST_BYTES must be at least "
+                "ACTION_PAYLOAD_MAX_BYTES + ACTION_CONTEXT_MAX_BYTES + 4096 "
+                f"({min_request_bytes})."
+            )
         return self
 
     @model_validator(mode="after")
     def validate_worker_settings(self) -> "Settings":
-        """Ensure worker lease renewal < lease duration and backoff max >= base."""
+        """Ensure worker lease renewal < lease duration, bounded lifetime, and backoff ordering."""
         if self.worker_lease_renewal_interval_seconds >= self.worker_lease_duration_seconds:
             raise ValueError(
                 "WORKER_LEASE_RENEWAL_INTERVAL_SECONDS must be strictly less than "
                 "WORKER_LEASE_DURATION_SECONDS."
+            )
+        if self.worker_max_job_lifetime_seconds <= self.worker_lease_renewal_interval_seconds:
+            raise ValueError(
+                "WORKER_MAX_JOB_LIFETIME_SECONDS must be strictly greater than "
+                "WORKER_LEASE_RENEWAL_INTERVAL_SECONDS."
             )
         if self.worker_backoff_max_seconds < self.worker_backoff_base_seconds:
             raise ValueError("WORKER_BACKOFF_MAX_SECONDS must be >= WORKER_BACKOFF_BASE_SECONDS.")
@@ -295,7 +327,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_edge_settings(self) -> "Settings":
-        """Enforce safe CORS, metrics auth, and OTel/proxy configuration."""
+        """Enforce safe CORS, rate limiting, metrics auth, and OTel/proxy configuration."""
+        if self.app_env == "production":
+            if not self.rate_limit_enabled:
+                raise ValueError("RATE_LIMIT_ENABLED must be true in production.")
+            if self.rate_limit_auth_failure_agent_fail_mode == "open":
+                raise ValueError(
+                    "RATE_LIMIT_AUTH_FAILURE_AGENT_FAIL_MODE cannot be 'open' in production."
+                )
         if self.cors_allow_credentials and "*" in self.cors_allowed_origins:
             raise ValueError(
                 "CORS wildcard '*' cannot be combined with CORS_ALLOW_CREDENTIALS=true."
@@ -307,14 +346,24 @@ class Settings(BaseSettings):
         if (
             (self.metrics_enabled or self.worker_metrics_enabled)
             and self.metrics_auth_token is None
-            and self.app_env == "production"
+            and self.app_env in ("staging", "production")
         ):
             raise ValueError(
                 "METRICS_AUTH_TOKEN is required when API or worker metrics are enabled "
-                "in production."
+                f"in {self.app_env}."
             )
         if self.otel_console_exporter and self.app_env == "production":
             raise ValueError("OTEL_CONSOLE_EXPORTER must be disabled in production.")
+        if self.otel_exporter_otlp_endpoint is not None:
+            allow_otlp_http = (
+                self.app_env in ("development", "test") or self.otel_allow_insecure_http
+            )
+            validate_outbound_url(
+                self.otel_exporter_otlp_endpoint,
+                name="OTEL_EXPORTER_OTLP_ENDPOINT",
+                allow_http=allow_otlp_http,
+                allow_query=False,
+            )
         if self.trusted_proxy_cidrs:
             import ipaddress
 
@@ -349,14 +398,22 @@ class Settings(BaseSettings):
             validated[name] = numeric
         return validated
 
+    @field_validator("otel_exporter_otlp_endpoint", mode="before")
+    @classmethod
+    def normalize_empty_otlp_endpoint(cls, value: object) -> object:
+        """Coerce empty or whitespace-only optional OTLP endpoint strings to None."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("redis_url")
     @classmethod
-    def validate_redis_url(cls, value: str) -> str:
+    def validate_redis_url(cls, value: SecretStr) -> SecretStr:
         """Allow only redis:// or TLS rediss:// connection schemes."""
-        cleaned = value.strip()
+        cleaned = value.get_secret_value().strip()
         if not cleaned.startswith(("redis://", "rediss://")):
             raise ValueError("REDIS_URL must start with 'redis://' or 'rediss://'.")
-        return cleaned
+        return SecretStr(cleaned)
 
     @field_validator("rate_limit_key_secret")
     @classmethod

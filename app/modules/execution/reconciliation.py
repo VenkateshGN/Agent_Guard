@@ -11,6 +11,7 @@ Strict invariants:
 
 from __future__ import annotations
 
+import inspect
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -62,6 +63,36 @@ def _parse_iso_utc(raw: object) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+def _invoke_adapter_reconcile(
+    adapter: object,
+    *,
+    idempotency_key: str,
+    external_reference: str | None,
+    timeout_seconds: float,
+) -> ReconciliationOutcome:
+    """Invoke ``adapter.reconcile`` passing ``timeout_seconds`` when supported."""
+    reconcile_fn = adapter.reconcile  # type: ignore[attr-defined]
+    try:
+        params = inspect.signature(reconcile_fn).parameters
+    except (TypeError, ValueError):
+        return reconcile_fn(
+            idempotency_key=idempotency_key,
+            external_reference=external_reference,
+        )
+    if "timeout_seconds" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return reconcile_fn(
+            idempotency_key=idempotency_key,
+            external_reference=external_reference,
+            timeout_seconds=timeout_seconds,
+        )
+    return reconcile_fn(
+        idempotency_key=idempotency_key,
+        external_reference=external_reference,
+    )
+
+
 class ReconciliationService:
     """Safely reconciles UNKNOWN and expired RECONCILING executions using persistent claims."""
 
@@ -98,11 +129,16 @@ class ReconciliationService:
         Lock order preserved: ActionRequest -> Execution -> ExecutionAttempt -> RecoveryDecision.
         - SUCCEEDED / FAILED: mark linked APPROVED RETRY decision EXECUTED.
         - ESCALATED: cancel linked APPROVED RETRY decision with audited reason.
-        - ABSENT / INDETERMINATE: keep APPROVED unchanged (do not fabricate terminal states).
+        - ABSENT (authoritative): cancel linked APPROVED RETRY decision with reason
+          RECONCILE_ABSENT so the decision cannot be executed again and no longer blocks
+          a fresh recovery decision (one-attempt-per-decision immutability).
+        - INDETERMINATE: keep APPROVED unchanged (non-authoritative; do not fabricate
+          terminal states).
         """
         if not escalated and outcome not in (
             ReconciliationOutcome.SUCCEEDED,
             ReconciliationOutcome.FAILED,
+            ReconciliationOutcome.ABSENT,
         ):
             return
 
@@ -145,6 +181,16 @@ class ReconciliationService:
             decision.updated_at = ts
             event_type = "recovery.decision_cancelled"
             description = "Linked RETRY decision cancelled after reconciliation escalated."
+        elif outcome is ReconciliationOutcome.ABSENT:
+            reason_code = "RECONCILE_ABSENT"
+            decision.status = RecoveryDecisionStatus.CANCELLED.value
+            decision.decided_by = _RECONCILE_ACTOR_ID
+            decision.decided_at = ts
+            decision.updated_at = ts
+            event_type = "recovery.decision_cancelled"
+            description = (
+                "Linked RETRY decision cancelled after authoritative ABSENT reconciliation."
+            )
         else:
             reason_code = (
                 "RECONCILE_SUCCEEDED"
@@ -282,6 +328,13 @@ class ReconciliationService:
             event_type=_CLAIM_EVENT_TYPE,
         )
 
+        locked_attempts = self._repo.lock_attempts_for_update(session, execution_id=execution.id)
+        latest_exec_attempt = locked_attempts[-1] if locked_attempts else None
+        reconciled_attempt_id = str(latest_exec_attempt.id) if latest_exec_attempt else None
+        reconciled_attempt_number = (
+            latest_exec_attempt.attempt_number if latest_exec_attempt else None
+        )
+
         if execution.status == ExecutionState.RECONCILING.value:
             lease_exp = (
                 _parse_iso_utc((latest_claim.event_data or {}).get("lease_expires_at"))
@@ -301,18 +354,30 @@ class ReconciliationService:
                     code="RECONCILIATION_ALREADY_IN_PROGRESS",
                 )
         else:
-            latest_indet = self._repo.get_latest_audit_event_by_type(
+            latest_backoff_event = self._repo.get_latest_audit_event_by_types(
                 session,
                 execution_id=execution.id,
-                event_type="execution.reconciliation_indeterminate",
+                event_types=(
+                    "execution.reconciliation_indeterminate",
+                    "execution.reconciliation_absent",
+                ),
             )
-            if latest_indet is not None:
-                next_retry_at = _parse_iso_utc((latest_indet.event_data or {}).get("next_retry_at"))
-                if next_retry_at is not None and now < next_retry_at:
-                    raise ConflictError(
-                        "Reconciliation backoff window is still active.",
-                        code="RECONCILIATION_BACKOFF_ACTIVE",
-                    )
+            if latest_backoff_event is not None:
+                ev_data = latest_backoff_event.event_data or {}
+                ev_attempt_id = ev_data.get("reconciled_attempt_id")
+                # Scope backoff to the same attempt so a newer attempt can reconcile immediately.
+                same_attempt = (
+                    ev_attempt_id is None
+                    or reconciled_attempt_id is None
+                    or ev_attempt_id == reconciled_attempt_id
+                )
+                if same_attempt:
+                    next_retry_at = _parse_iso_utc(ev_data.get("next_retry_at"))
+                    if next_retry_at is not None and now < next_retry_at:
+                        raise ConflictError(
+                            "Reconciliation backoff window is still active.",
+                            code="RECONCILIATION_BACKOFF_ACTIVE",
+                        )
 
         adapter = self._registry.get(action.action_type)
         if adapter is None or not adapter.capabilities.supports_outcome_lookup:
@@ -351,6 +416,12 @@ class ReconciliationService:
 
         claim_token = uuid4().hex
         attempt_number = attempt_count + 1
+        attempt_binding: dict[str, object] = {}
+        if reconciled_attempt_id is not None and reconciled_attempt_number is not None:
+            attempt_binding = {
+                "reconciled_attempt_id": reconciled_attempt_id,
+                "reconciled_attempt_number": reconciled_attempt_number,
+            }
         lease_expires_at = now + timedelta(
             seconds=settings.reconciliation_timeout_seconds
             + settings.stale_reconciliation_grace_seconds
@@ -380,6 +451,7 @@ class ReconciliationService:
                     "claim_token": claim_token,
                     "claimed_at": now.isoformat(),
                     "lease_expires_at": lease_expires_at.isoformat(),
+                    **attempt_binding,
                 },
                 correlation_id=correlation_id,
             )
@@ -394,12 +466,16 @@ class ReconciliationService:
             raise InternalServerError() from exc
 
         # ------------------------------------------------------------------
-        # PHASE 2: Invoke adapter.reconcile() outside any DB transaction
+        # PHASE 2: Invoke adapter.reconcile() outside any DB transaction.
+        # Note: reconcile/verify still execute in-process with adapter HTTP timeouts;
+        # full subprocess isolation for reconcile/verify is deferred past Phase 3A.
         # ------------------------------------------------------------------
         try:
-            raw_outcome = adapter.reconcile(
+            raw_outcome = _invoke_adapter_reconcile(
+                adapter,
                 idempotency_key=internal_idem_key,
                 external_reference=external_reference,
+                timeout_seconds=float(settings.reconciliation_timeout_seconds),
             )
         except Exception as exc:  # noqa: BLE001 — fail closed to INDETERMINATE
             logger.warning(
@@ -456,6 +532,19 @@ class ReconciliationService:
                     code="STALE_RECONCILIATION_CLAIM",
                 )
 
+            locked_attempts_p3 = self._repo.lock_attempts_for_update(
+                session, execution_id=locked_exec.id
+            )
+            current_latest_attempt_id = (
+                str(locked_attempts_p3[-1].id) if locked_attempts_p3 else None
+            )
+            if current_latest_attempt_id != reconciled_attempt_id:
+                session.rollback()
+                raise ConflictError(
+                    "A newer execution attempt started during reconciliation.",
+                    code="STALE_RECONCILIATION_CLAIM",
+                )
+
             if outcome is ReconciliationOutcome.SUCCEEDED:
                 locked_exec.status = ExecutionState.SUCCEEDED.value
                 locked_exec.completed_at = max(done_at, locked_exec.started_at or done_at)
@@ -468,6 +557,7 @@ class ReconciliationService:
                     "execution_id": str(locked_exec.id),
                     "claim_token": claim_token,
                     "attempt_number": attempt_number,
+                    **attempt_binding,
                 }
             elif outcome is ReconciliationOutcome.FAILED:
                 locked_exec.status = ExecutionState.FAILED.value
@@ -480,10 +570,13 @@ class ReconciliationService:
                     "execution_id": str(locked_exec.id),
                     "claim_token": claim_token,
                     "attempt_number": attempt_number,
+                    **attempt_binding,
                 }
             elif outcome is ReconciliationOutcome.ABSENT:
                 # Step 4C records authoritative absence for Week 5 Recovery Engine only.
                 # It MUST NOT inspect supports_retry_after_absent, retry, or escalate here.
+                # Phase 3A (M-10.4): enforce reconciliation backoff before repeating ABSENT lookups.
+                next_retry_at = done_at + timedelta(seconds=settings.reconciliation_backoff_seconds)
                 locked_exec.status = ExecutionState.UNKNOWN.value
                 locked_exec.completed_at = None
                 locked_action.status = ActionState.EXECUTING.value
@@ -493,6 +586,8 @@ class ReconciliationService:
                     "execution_id": str(locked_exec.id),
                     "claim_token": claim_token,
                     "attempt_number": attempt_number,
+                    "next_retry_at": next_retry_at.isoformat(),
+                    **attempt_binding,
                 }
             else:
                 if attempt_number >= settings.reconciliation_max_attempts:
@@ -506,6 +601,7 @@ class ReconciliationService:
                         "claim_token": claim_token,
                         "attempt_number": attempt_number,
                         "reason_code": "MAX_RECONCILIATION_ATTEMPTS_EXCEEDED",
+                        **attempt_binding,
                     }
                 else:
                     next_retry_at = done_at + timedelta(
@@ -520,6 +616,7 @@ class ReconciliationService:
                         "claim_token": claim_token,
                         "attempt_number": attempt_number,
                         "next_retry_at": next_retry_at.isoformat(),
+                        **attempt_binding,
                     }
 
             self._repo.save_execution_and_action(

@@ -41,6 +41,15 @@ _service_name = "AgentGuard"
 _app_env = "development"
 
 
+def _safe_json_default(obj: Any) -> Any:
+    """Serialize non-JSON-native objects safely with secret redaction."""
+    if isinstance(obj, bytes):
+        return redact_string(obj.decode("utf-8", errors="replace"))
+    if isinstance(obj, (set, frozenset)):
+        return [redact_value(item) for item in obj]
+    return redact_string(str(obj))
+
+
 class JsonLogFormatter(logging.Formatter):
     """Render log records as single-line redacted JSON with correlation and trace IDs."""
 
@@ -74,7 +83,21 @@ class JsonLogFormatter(logging.Formatter):
                 payload["extra"] = extras
         if record.exc_info:
             payload["exception"] = redact_string(self.formatException(record.exc_info))
-        return json.dumps(payload, default=str)
+        elif record.exc_text:
+            payload["exception"] = redact_string(record.exc_text)
+        if record.stack_info:
+            payload["stack"] = redact_string(self.formatStack(record.stack_info))
+        return json.dumps(payload, default=_safe_json_default)
+
+
+class RedactingTextFormatter(logging.Formatter):
+    """Plain-text formatter for development/test that redacts tracebacks and stack info."""
+
+    def formatException(self, ei: Any) -> str:  # noqa: N802 — logging.Formatter override
+        return redact_string(super().formatException(ei))
+
+    def formatStack(self, stack_info: str) -> str:  # noqa: N802 — logging.Formatter override
+        return redact_string(super().formatStack(stack_info))
 
 
 def configure_logging(
@@ -97,7 +120,7 @@ def configure_logging(
         handler.setFormatter(JsonLogFormatter())
     else:
         handler.setFormatter(
-            logging.Formatter(
+            RedactingTextFormatter(
                 fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
                 datefmt="%Y-%m-%dT%H:%M:%S%z",
             )

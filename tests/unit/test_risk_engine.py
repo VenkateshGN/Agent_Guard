@@ -116,7 +116,7 @@ def test_financial_impact_bands_missing_currency_and_zero() -> None:
         action_type="payment.refund", requested_payload={"currency": "USD"}, config=cfg
     )
     assert missing_amt.reason_code == "FINANCIAL_AMOUNT_MISSING"
-    assert missing_amt.score > 0
+    assert missing_amt.score == missing_amt.max_score
 
     missing_curr = score_financial_impact(
         action_type="payment.refund", requested_payload={"amount": 50}, config=cfg

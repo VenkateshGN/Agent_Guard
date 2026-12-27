@@ -13,11 +13,13 @@ from app.core.rate_limit.limiter import (
     hash_identity,
 )
 from app.core.rate_limit.policies import (
+    FINANCIAL_ACTION_NAMESPACES,
     RATE_LIMIT_KEY_NAMESPACE,
     FailMode,
     RateLimitPolicy,
     RateLimitScope,
     build_policy,
+    is_financial_action,
     is_sensitive_action_type,
 )
 from app.core.rate_limit.redis_client import (
@@ -27,6 +29,7 @@ from app.core.rate_limit.redis_client import (
 )
 
 __all__ = [
+    "FINANCIAL_ACTION_NAMESPACES",
     "RATE_LIMIT_KEY_NAMESPACE",
     "DistributedRateLimiter",
     "FailMode",
@@ -42,6 +45,7 @@ __all__ = [
     "get_rate_limiter",
     "get_redis_client",
     "hash_identity",
+    "is_financial_action",
     "is_sensitive_action_type",
     "reset_redis_client",
 ]

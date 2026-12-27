@@ -916,10 +916,12 @@ class RecoveryDecisionService:
             from app.modules.diagnosis.classifier import FailureClassifier
             from app.modules.diagnosis.evidence import FailureEvidenceCollector
             from app.modules.diagnosis.schemas import DiagnosisResult
+            from app.modules.recovery.strategies import latest_reconciliation_event_for_attempt
 
             latest_attempt = attempts[-1] if attempts else None
-            has_absent = any(
-                ev.event_type == "execution.reconciliation_absent" for ev in audit_events
+            has_absent = (
+                latest_reconciliation_event_for_attempt(audit_events, latest_attempt)
+                == "execution.reconciliation_absent"
             )
             if (
                 latest_attempt is not None
@@ -964,15 +966,23 @@ class RecoveryDecisionService:
                 error=execution.error,
             )
             settings = self._get_settings()
+            adapter_name = (
+                latest_attempt.request_metadata.get("adapter")
+                if latest_attempt is not None and isinstance(latest_attempt.request_metadata, dict)
+                else None
+            )
+            timeout_seconds = (
+                settings.resolve_execution_timeout(adapter_name)
+                if isinstance(adapter_name, str) and adapter_name
+                else float(settings.execution_timeout_seconds)
+            )
             ev = FailureEvidenceCollector().collect(
                 action=eval_action,
                 execution=eval_execution,
                 attempts=attempts,
                 audit_events=audit_events,
                 now=now,
-                stale_after_seconds=float(
-                    settings.execution_timeout_seconds + settings.stale_attempt_grace_seconds
-                ),
+                stale_after_seconds=float(timeout_seconds + settings.stale_attempt_grace_seconds),
             )
             cls = FailureClassifier().classify(ev)
             analysis = FailureCauseAnalyzer().analyze(ev, cls)
@@ -1329,6 +1339,18 @@ class RecoveryDecisionService:
         decision: RecoveryDecision,
     ) -> RecoveryExecutionResponse:
         settings = self._get_settings()
+        decision_id_str = str(decision.id)
+        if any(
+            isinstance(att.request_metadata, dict)
+            and att.request_metadata.get("recovery_decision_id") == decision_id_str
+            for att in attempts
+        ):
+            session.rollback()
+            raise ConflictError(
+                "This recovery decision has already spawned an execution attempt and "
+                "cannot be re-executed; reconcile the latest attempt first.",
+                code="RECOVERY_DECISION_ALREADY_ATTEMPTED",
+            )
         if execution.status not in (
             ExecutionState.FAILED.value,
             ExecutionState.UNKNOWN.value,

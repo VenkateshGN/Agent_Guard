@@ -36,15 +36,37 @@ class RateLimitScope(StrEnum):
     AUTH_FAILURE_REVIEWER = "auth_failure_reviewer"
 
 
-SENSITIVE_ACTION_PREFIXES: tuple[str, ...] = ("payment.",)
+# Canonical normalized financial action namespaces (never substring matched).
+FINANCIAL_ACTION_NAMESPACES: frozenset[str] = frozenset(
+    {
+        "payment",
+        "billing",
+        "refund",
+        "payout",
+        "invoice",
+    }
+)
+SENSITIVE_ACTION_PREFIXES: tuple[str, ...] = tuple(
+    f"{namespace}." for namespace in sorted(FINANCIAL_ACTION_NAMESPACES)
+)
+
+
+def is_financial_action(action_type: str | None) -> bool:
+    """Return True iff ``action_type`` belongs to a canonical financial namespace."""
+    if not isinstance(action_type, str):
+        return False
+    normalized = action_type.strip().lower()
+    if "." not in normalized:
+        return False
+    namespace, remainder = normalized.split(".", 1)
+    if not namespace or not remainder.strip():
+        return False
+    return namespace in FINANCIAL_ACTION_NAMESPACES
 
 
 def is_sensitive_action_type(action_type: str | None) -> bool:
     """Return True for financial/high-consequence action types requiring stricter limits."""
-    if not action_type:
-        return False
-    normalized = action_type.strip().lower()
-    return normalized.startswith(SENSITIVE_ACTION_PREFIXES)
+    return is_financial_action(action_type)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +85,14 @@ def build_policy(scope: RateLimitScope, settings: Settings) -> RateLimitPolicy:
     submit_fail = (
         FailMode.CLOSED
         if settings.rate_limit_default_submit_fail_mode == "closed"
+        else FailMode.OPEN
+    )
+    auth_failure_agent_fail = (
+        FailMode.CLOSED
+        if (
+            settings.rate_limit_auth_failure_agent_fail_mode == "closed"
+            or settings.app_env == "production"
+        )
         else FailMode.OPEN
     )
     table: dict[RateLimitScope, RateLimitPolicy] = {
@@ -160,7 +190,7 @@ def build_policy(scope: RateLimitScope, settings: Settings) -> RateLimitPolicy:
             scope=scope,
             limit=settings.rate_limit_auth_failure_limit,
             window_seconds=settings.rate_limit_auth_failure_window_seconds,
-            fail_mode=FailMode.OPEN,
+            fail_mode=auth_failure_agent_fail,
             endpoint_category="auth_failure",
         ),
         RateLimitScope.AUTH_FAILURE_REVIEWER: RateLimitPolicy(

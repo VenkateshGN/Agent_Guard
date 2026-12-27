@@ -7,19 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.enums import PolicyEffect, RiskLevel
+from app.core.rate_limit.policies import FINANCIAL_ACTION_NAMESPACES, is_financial_action
 from app.db.models.audit_event import AuditEvent
 from app.modules.recovery.schemas import PolicyAuthorizationStatus
-
-# Exact normalized financial action namespaces (never substring matched).
-FINANCIAL_ACTION_NAMESPACES: frozenset[str] = frozenset(
-    {
-        "payment",
-        "billing",
-        "refund",
-        "payout",
-        "invoice",
-    }
-)
 
 _SUPPORTED_SNAPSHOT_VERSION = 1
 _RECONCILIATION_OUTCOME_EVENTS = frozenset(
@@ -31,18 +21,10 @@ _RECONCILIATION_OUTCOME_EVENTS = frozenset(
     }
 )
 
-
-def is_financial_action(action_type: str | None) -> bool:
-    """Return True only if ``action_type`` belongs to an exact financial namespace."""
-    if not isinstance(action_type, str):
-        return False
-    normalized = action_type.strip().lower()
-    if "." not in normalized:
-        return False
-    namespace, remainder = normalized.split(".", 1)
-    if not namespace or not remainder:
-        return False
-    return namespace in FINANCIAL_ACTION_NAMESPACES
+__all__ = [
+    "FINANCIAL_ACTION_NAMESPACES",
+    "is_financial_action",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,3 +300,52 @@ def latest_reconciliation_event_type(audit_events: Sequence[AuditEvent]) -> str 
         return None
     relevant.sort(key=lambda ev: (ev.created_at, str(ev.id)))
     return relevant[-1].event_type
+
+
+def latest_reconciliation_event_for_attempt(
+    audit_events: Sequence[AuditEvent],
+    attempt: object | None,
+) -> str | None:
+    """Return the latest reconciliation outcome explicitly bound to ``attempt.id``.
+
+    Fails closed (returns ``None``) for legacy events lacking ``reconciled_attempt_id`` so
+    stale evidence from an earlier attempt can never authorize retry on a newer attempt.
+    """
+    if attempt is None:
+        return None
+    attempt_id = str(getattr(attempt, "id", ""))
+    if not attempt_id:
+        return None
+    relevant = [
+        ev
+        for ev in audit_events
+        if ev.event_type in _RECONCILIATION_OUTCOME_EVENTS
+        and isinstance(ev.event_data, dict)
+        and ev.event_data.get("reconciled_attempt_id") == attempt_id
+    ]
+    if not relevant:
+        return None
+    relevant.sort(key=lambda ev: (ev.created_at, str(ev.id)))
+    return relevant[-1].event_type
+
+
+def reconciled_failed_attempt_ids(audit_events: Sequence[AuditEvent]) -> set[str]:
+    """Return execution attempt IDs explicitly confirmed FAILED by reconciliation."""
+    confirmed: set[str] = set()
+    for ev in audit_events:
+        if ev.event_type == "execution.reconciled_failed" and isinstance(ev.event_data, dict):
+            raw_id = ev.event_data.get("reconciled_attempt_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                confirmed.add(raw_id.strip())
+    return confirmed
+
+
+def reconciled_absent_attempt_ids(audit_events: Sequence[AuditEvent]) -> set[str]:
+    """Return execution attempt IDs explicitly confirmed ABSENT by reconciliation."""
+    confirmed: set[str] = set()
+    for ev in audit_events:
+        if ev.event_type == "execution.reconciliation_absent" and isinstance(ev.event_data, dict):
+            raw_id = ev.event_data.get("reconciled_attempt_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                confirmed.add(raw_id.strip())
+    return confirmed

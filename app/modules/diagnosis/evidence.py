@@ -179,6 +179,24 @@ class FailureEvidenceCollector:
         latest_attempt = ordered_attempts[-1] if ordered_attempts else None
         prior_raw = ordered_attempts[:-1] if len(ordered_attempts) > 1 else []
 
+        # Filter and sort relevant append-only audit events chronologically first so
+        # attempt-scoped reconciliation outcomes can be attributed strictly to each attempt.
+        relevant_events = sorted(
+            (ev for ev in audit_events if ev.event_type in _RELEVANT_AUDIT_EVENT_TYPES),
+            key=lambda ev: (
+                _ensure_utc(ev.created_at) or datetime.min.replace(tzinfo=UTC),
+                str(ev.id),
+            ),
+        )
+        audit_types = tuple(ev.event_type for ev in relevant_events)
+
+        reconciled_failed_ids: set[str] = set()
+        for ev in relevant_events:
+            if ev.event_type == "execution.reconciled_failed" and isinstance(ev.event_data, dict):
+                raw_att_id = ev.event_data.get("reconciled_attempt_id")
+                if isinstance(raw_att_id, str) and raw_att_id.strip():
+                    reconciled_failed_ids.add(raw_att_id.strip())
+
         # External reference presence across execution and all attempts is side-effect evidence.
         safe_ext_ref, exec_has_ext_ref = _sanitize_external_reference(execution.external_reference)
         has_any_ext_ref = exec_has_ext_ref
@@ -196,6 +214,7 @@ class FailureEvidenceCollector:
                     status=attempt.status,
                     error_type=p_err_type,
                     has_external_reference=p_has_ext,
+                    reconciled_failed=(str(attempt.id) in reconciled_failed_ids),
                 )
             )
 
@@ -243,16 +262,7 @@ class FailureEvidenceCollector:
             elif exec_err_invalid:
                 has_unrecognized_format = True
 
-        # Filter and sort relevant append-only audit events chronologically.
-        relevant_events = sorted(
-            (ev for ev in audit_events if ev.event_type in _RELEVANT_AUDIT_EVENT_TYPES),
-            key=lambda ev: (
-                _ensure_utc(ev.created_at) or datetime.min.replace(tzinfo=UTC),
-                str(ev.id),
-            ),
-        )
-        audit_types = tuple(ev.event_type for ev in relevant_events)
-
+        latest_attempt_id_str = str(latest_attempt.id) if latest_attempt is not None else None
         latest_recon_event: str | None = None
         has_succeeded_audit = False
         has_recon_succeeded = False
@@ -268,21 +278,35 @@ class FailureEvidenceCollector:
 
         for ev in relevant_events:
             ev_type = ev.event_type
+            ev_reconciled_attempt_id = (
+                ev.event_data.get("reconciled_attempt_id")
+                if isinstance(ev.event_data, dict)
+                else None
+            )
+            matches_latest_attempt = (
+                latest_attempt_id_str is not None
+                and isinstance(ev_reconciled_attempt_id, str)
+                and ev_reconciled_attempt_id == latest_attempt_id_str
+            )
             if ev_type == "execution.succeeded":
                 has_succeeded_audit = True
             elif ev_type == "execution.reconciled_succeeded":
                 has_succeeded_audit = True
                 has_recon_succeeded = True
-                latest_recon_event = ev_type
+                if matches_latest_attempt:
+                    latest_recon_event = ev_type
             elif ev_type == "execution.reconciled_failed":
                 has_recon_failed = True
-                latest_recon_event = ev_type
+                if matches_latest_attempt:
+                    latest_recon_event = ev_type
             elif ev_type == "execution.reconciliation_absent":
                 has_recon_absent = True
-                latest_recon_event = ev_type
+                if matches_latest_attempt:
+                    latest_recon_event = ev_type
             elif ev_type == "execution.reconciliation_indeterminate":
                 has_recon_indeterminate = True
-                latest_recon_event = ev_type
+                if matches_latest_attempt:
+                    latest_recon_event = ev_type
             elif ev_type == "execution.verification_discrepancy":
                 has_verification_discrepancy = True
                 for disc in _extract_discrepancies(ev.event_data):

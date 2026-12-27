@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.enums import ActionState
 from app.core.exceptions import RequestValidationError
+from app.core.pagination import MAX_PAGE_OFFSET
 from app.core.rate_limit.dependencies import enforce_rate_limit
 from app.core.rate_limit.policies import RateLimitScope, is_sensitive_action_type
 from app.db.session import get_db
@@ -166,7 +167,7 @@ def get_action(
 def list_actions(
     response: Response,
     limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     status_filter: ActionState | None = Query(default=None, alias="status"),
     action_type: str | None = Query(default=None, min_length=1, max_length=120),
     correlation_id_filter: str | None = Query(default=None, alias="correlation_id"),

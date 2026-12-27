@@ -16,14 +16,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.enums import RecoveryAction
-from app.core.exceptions import AuthenticationError, AuthorizationError
+from app.core.exceptions import AuthorizationError
 from app.core.rate_limit.dependencies import enforce_rate_limit
 from app.core.rate_limit.policies import RateLimitScope
 from app.core.rbac import Permission, has_permission
 from app.db.session import get_db
 from app.modules.approvals.dependencies import (
     AuthenticatedReviewer,
-    extract_bearer_token_optional,
+    extract_dual_auth_bearer_token,
     get_authenticated_reviewer,
     is_agent_api_key_token,
     require_permission,
@@ -104,7 +104,7 @@ def create_recovery_decision(
 ) -> RecoveryDecisionResponse:
     """Evaluate persisted evidence and create a RecoveryDecision (never executes recovery)."""
     enforce_rate_limit(
-        scope=RateLimitScope.REVIEWER_RECOVERY,
+        scope=RateLimitScope.AGENT_SUBMIT,
         identity=f"agent:{auth.agent.id}",
         response=response,
     )
@@ -131,56 +131,34 @@ def list_recovery_decisions(
     db: Session = Depends(get_db),
 ) -> RecoveryDecisionListResponse:
     """List sanitized RecoveryDecisions for an execution (agent-own or reviewer)."""
-    has_auth = bool(request.headers.getlist("authorization"))
-    has_legacy_key = bool(request.headers.getlist("x-reviewer-key"))
-    has_legacy_id = bool(request.headers.getlist("x-reviewer-id"))
-    has_rev = has_legacy_key or has_legacy_id
     mode = get_settings().reviewer_auth_mode
+    token = extract_dual_auth_bearer_token(request, mode=mode)
 
-    if has_auth and has_legacy_key:
-        raise AuthenticationError(
-            "Provide either Bearer authentication or reviewer key headers, not both.",
-            code="AMBIGUOUS_AUTH_HEADERS",
+    if token is not None and (is_agent_api_key_token(token) or mode == "legacy_shared_key"):
+        auth = get_authenticated_agent(request=request, db=db)
+        enforce_rate_limit(
+            scope=RateLimitScope.AGENT_READ,
+            identity=f"agent:{auth.agent.id}",
+            response=response,
         )
-    if has_auth and has_legacy_id and mode != "oidc":
-        raise AuthenticationError(
-            "Provide either agent Bearer authentication or reviewer authentication, not both.",
-            code="AMBIGUOUS_AUTH_HEADERS",
+        result = _get_recovery_service().list_decisions_for_agent(
+            db,
+            agent=auth.agent,
+            execution_id=execution_id,
         )
-
-    if has_auth:
-        token = extract_bearer_token_optional(request)
-        assert token is not None
-        if is_agent_api_key_token(token) or mode == "legacy_shared_key":
-            auth = get_authenticated_agent(request=request, db=db)
-            result = _get_recovery_service().list_decisions_for_agent(
-                db,
-                agent=auth.agent,
-                execution_id=execution_id,
-            )
-        else:
-            reviewer = get_authenticated_reviewer(request)
-            if not has_permission(reviewer.roles, Permission.RECOVERY_READ):
-                raise AuthorizationError(
-                    "Insufficient role permissions for this operation.",
-                    code="INSUFFICIENT_ROLE",
-                )
-            result = _get_recovery_service().list_decisions_for_reviewer(
-                db, execution_id=execution_id
-            )
-    elif has_rev:
+    else:
         reviewer = get_authenticated_reviewer(request)
         if not has_permission(reviewer.roles, Permission.RECOVERY_READ):
             raise AuthorizationError(
                 "Insufficient role permissions for this operation.",
                 code="INSUFFICIENT_ROLE",
             )
-        result = _get_recovery_service().list_decisions_for_reviewer(db, execution_id=execution_id)
-    else:
-        raise AuthenticationError(
-            "Authentication credentials are required.",
-            code="AUTHENTICATION_REQUIRED",
+        enforce_rate_limit(
+            scope=RateLimitScope.DASHBOARD_READ,
+            identity=f"reviewer:{reviewer.reviewer_id}",
+            response=response,
         )
+        result = _get_recovery_service().list_decisions_for_reviewer(db, execution_id=execution_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return result
 
@@ -198,54 +176,34 @@ def get_recovery_decision(
     db: Session = Depends(get_db),
 ) -> RecoveryDecisionResponse:
     """Retrieve one sanitized RecoveryDecision (agent-own or reviewer)."""
-    has_auth = bool(request.headers.getlist("authorization"))
-    has_legacy_key = bool(request.headers.getlist("x-reviewer-key"))
-    has_legacy_id = bool(request.headers.getlist("x-reviewer-id"))
-    has_rev = has_legacy_key or has_legacy_id
     mode = get_settings().reviewer_auth_mode
+    token = extract_dual_auth_bearer_token(request, mode=mode)
 
-    if has_auth and has_legacy_key:
-        raise AuthenticationError(
-            "Provide either Bearer authentication or reviewer key headers, not both.",
-            code="AMBIGUOUS_AUTH_HEADERS",
+    if token is not None and (is_agent_api_key_token(token) or mode == "legacy_shared_key"):
+        auth = get_authenticated_agent(request=request, db=db)
+        enforce_rate_limit(
+            scope=RateLimitScope.AGENT_READ,
+            identity=f"agent:{auth.agent.id}",
+            response=response,
         )
-    if has_auth and has_legacy_id and mode != "oidc":
-        raise AuthenticationError(
-            "Provide either agent Bearer authentication or reviewer authentication, not both.",
-            code="AMBIGUOUS_AUTH_HEADERS",
+        result = _get_recovery_service().get_decision_for_agent(
+            db,
+            agent=auth.agent,
+            decision_id=decision_id,
         )
-
-    if has_auth:
-        token = extract_bearer_token_optional(request)
-        assert token is not None
-        if is_agent_api_key_token(token) or mode == "legacy_shared_key":
-            auth = get_authenticated_agent(request=request, db=db)
-            result = _get_recovery_service().get_decision_for_agent(
-                db,
-                agent=auth.agent,
-                decision_id=decision_id,
-            )
-        else:
-            reviewer = get_authenticated_reviewer(request)
-            if not has_permission(reviewer.roles, Permission.RECOVERY_READ):
-                raise AuthorizationError(
-                    "Insufficient role permissions for this operation.",
-                    code="INSUFFICIENT_ROLE",
-                )
-            result = _get_recovery_service().get_decision_for_reviewer(db, decision_id=decision_id)
-    elif has_rev:
+    else:
         reviewer = get_authenticated_reviewer(request)
         if not has_permission(reviewer.roles, Permission.RECOVERY_READ):
             raise AuthorizationError(
                 "Insufficient role permissions for this operation.",
                 code="INSUFFICIENT_ROLE",
             )
-        result = _get_recovery_service().get_decision_for_reviewer(db, decision_id=decision_id)
-    else:
-        raise AuthenticationError(
-            "Authentication credentials are required.",
-            code="AUTHENTICATION_REQUIRED",
+        enforce_rate_limit(
+            scope=RateLimitScope.DASHBOARD_READ,
+            identity=f"reviewer:{reviewer.reviewer_id}",
+            response=response,
         )
+        result = _get_recovery_service().get_decision_for_reviewer(db, decision_id=decision_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return result
 

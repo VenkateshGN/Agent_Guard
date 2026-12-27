@@ -310,11 +310,11 @@ def test_reconcile_succeeded_and_failed_close_linked_retry_decision(
             assert count == 1
 
 
-def test_reconcile_absent_and_indeterminate_keep_approved_and_escalated_cancels(
+def test_reconcile_absent_cancels_indeterminate_keeps_approved_and_escalated_cancels(
     pg_agents: list[UUID],
 ) -> None:
-    """Tests 3, 4, 5: ABSENT & INDETERMINATE retain APPROVED; ESCALATED cancels decision."""
-    # ABSENT retains APPROVED.
+    """Tests 3, 4, 5: ABSENT & ESCALATED cancel decision; INDETERMINATE retains APPROVED."""
+    # Authoritative ABSENT cancels linked APPROVED RETRY decision with RECONCILE_ABSENT (H-02).
     with get_session_factory()() as s:
         ex_abs, dec_abs = _seed_retry_unknown(
             s, pg_agents, attempt_status=ExecutionAttemptStatus.UNKNOWN
@@ -326,9 +326,26 @@ def test_reconcile_absent_and_indeterminate_keep_approved_and_escalated_cancels(
         )
         assert res_abs.execution_status is ExecutionState.UNKNOWN
     with get_session_factory()() as s:
-        assert s.get(RecoveryDecision, dec_abs_id).status == RecoveryDecisionStatus.APPROVED.value
+        abs_row = s.get(RecoveryDecision, dec_abs_id)
+        assert abs_row is not None
+        assert abs_row.status == RecoveryDecisionStatus.CANCELLED.value
+        assert abs_row.decided_by == "reconciliation-service"
+        abs_cancels = (
+            s.execute(
+                select(AuditEvent).where(
+                    AuditEvent.execution_id == ex_abs_id,
+                    AuditEvent.event_type == "recovery.decision_cancelled",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(abs_cancels) == 1
+        assert abs_cancels[0].event_data["previous_status"] == RecoveryDecisionStatus.APPROVED.value
+        assert abs_cancels[0].event_data["new_status"] == RecoveryDecisionStatus.CANCELLED.value
+        assert abs_cancels[0].event_data["reason_codes"] == ["RECONCILE_ABSENT"]
 
-    # INDETERMINATE below max attempts retains APPROVED.
+    # INDETERMINATE below max attempts retains APPROVED (must not cancel).
     with get_session_factory()() as s:
         ex_ind, dec_ind = _seed_retry_unknown(s, pg_agents)
         ex_ind_id, dec_ind_id = ex_ind.id, dec_ind.id
@@ -339,6 +356,17 @@ def test_reconcile_absent_and_indeterminate_keep_approved_and_escalated_cancels(
         assert res_ind.execution_status is ExecutionState.UNKNOWN
     with get_session_factory()() as s:
         assert s.get(RecoveryDecision, dec_ind_id).status == RecoveryDecisionStatus.APPROVED.value
+        ind_cancels = (
+            s.execute(
+                select(AuditEvent).where(
+                    AuditEvent.execution_id == ex_ind_id,
+                    AuditEvent.event_type == "recovery.decision_cancelled",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert ind_cancels == []
 
     # ESCALATED (max_attempts=1) cancels linked APPROVED RETRY decision with audit.
     with get_session_factory()() as s:

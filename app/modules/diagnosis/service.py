@@ -44,9 +44,14 @@ class FailureDiagnosisService:
         self._analyzer = analyzer or FailureCauseAnalyzer()
         self._settings = settings
 
-    def _stale_after_seconds(self) -> float:
+    def _stale_after_seconds(self, adapter_name: str | None = None) -> float:
         settings = self._settings if self._settings is not None else get_settings()
-        return float(settings.execution_timeout_seconds + settings.stale_attempt_grace_seconds)
+        timeout_seconds = (
+            settings.resolve_execution_timeout(adapter_name)
+            if isinstance(adapter_name, str) and adapter_name
+            else float(settings.execution_timeout_seconds)
+        )
+        return float(timeout_seconds + settings.stale_attempt_grace_seconds)
 
     def _diagnose_loaded(
         self,
@@ -61,13 +66,21 @@ class FailureDiagnosisService:
             session,
             execution_id=execution.id,
         )
+        latest_attempt = attempts[-1] if attempts else None
+        adapter_name = (
+            latest_attempt.request_metadata.get("adapter")
+            if latest_attempt is not None and isinstance(latest_attempt.request_metadata, dict)
+            else None
+        )
         evidence = self._collector.collect(
             action=action,
             execution=execution,
             attempts=attempts,
             audit_events=audit_events,
             now=now,
-            stale_after_seconds=self._stale_after_seconds(),
+            stale_after_seconds=self._stale_after_seconds(
+                adapter_name if isinstance(adapter_name, str) else None
+            ),
         )
         classification = self._classifier.classify(evidence)
         analysis = self._analyzer.analyze(evidence, classification)

@@ -20,6 +20,7 @@ from app.core.enums import (
     RiskLevel,
 )
 from app.core.exceptions import ResourceNotFoundError
+from app.core.pagination import validate_page_offset
 from app.modules.dashboard.filters import (
     sanitize_audit_event_data,
     sanitize_reason_text,
@@ -158,6 +159,7 @@ class DashboardService:
         status: AgentStatus | None = None,
         environment: AgentEnvironment | None = None,
     ) -> PaginatedResponse[DashboardAgentItem]:
+        validate_page_offset(offset)
         rows, total = self._repo.list_agents(
             session,
             limit=limit,
@@ -196,6 +198,7 @@ class DashboardService:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
     ) -> PaginatedResponse[DashboardActionItem]:
+        validate_page_offset(offset)
         start, end = validate_date_range(created_from, created_to)
         rows, total = self._repo.list_actions(
             session,
@@ -314,6 +317,7 @@ class DashboardService:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
     ) -> PaginatedResponse[DashboardApprovalItem]:
+        validate_page_offset(offset)
         start, end = validate_date_range(created_from, created_to)
         rows, total = self._repo.list_approvals(
             session,
@@ -354,6 +358,7 @@ class DashboardService:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
     ) -> PaginatedResponse[DashboardExecutionSummary]:
+        validate_page_offset(offset)
         start, end = validate_date_range(created_from, created_to)
         rows, total = self._repo.list_executions(
             session,
@@ -452,6 +457,7 @@ class DashboardService:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
     ) -> PaginatedResponse[DashboardRecoveryDecisionItem]:
+        validate_page_offset(offset)
         start, end = validate_date_range(created_from, created_to)
         rows, total = self._repo.list_recovery_decisions(
             session,
@@ -538,6 +544,7 @@ class DashboardService:
         created_from: datetime | None = None,
         created_to: datetime | None = None,
     ) -> PaginatedResponse[DashboardAuditEventItem]:
+        validate_page_offset(offset)
         start, end = validate_date_range(created_from, created_to)
         rows, total = self._repo.list_audit_events(
             session,

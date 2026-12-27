@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,10 +41,13 @@ class LeaseHeartbeat:
         job: ClaimedJob,
         renew_fn: Callable[[ClaimedJob], bool],
         interval_seconds: float,
+        max_lifetime_seconds: float | None = None,
     ) -> None:
         self._job = job
         self._renew_fn = renew_fn
         self._interval = interval_seconds
+        self._max_lifetime_seconds = max_lifetime_seconds
+        self._deadline: float | None = None
         self._stop_event = threading.Event()
         self._lease_lost = threading.Event()
         self._thread = threading.Thread(
@@ -54,10 +58,12 @@ class LeaseHeartbeat:
 
     @property
     def lease_lost(self) -> bool:
-        """Return True if lease renewal failed because another worker reclaimed the job."""
+        """Return True if lease renewal failed or max heartbeat lifetime expired."""
         return self._lease_lost.is_set()
 
     def start(self) -> None:
+        if self._max_lifetime_seconds is not None:
+            self._deadline = time.monotonic() + self._max_lifetime_seconds
         self._thread.start()
 
     def stop(self) -> None:
@@ -65,7 +71,35 @@ class LeaseHeartbeat:
         self._thread.join(timeout=max(1.0, min(self._interval, 5.0)))
 
     def _run(self) -> None:
-        while not self._stop_event.wait(timeout=self._interval):
+        while True:
+            wait_seconds = self._interval
+            if self._deadline is not None:
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0:
+                    self._lease_lost.set()
+                    logger.warning(
+                        "Worker exceeded max job lease lifetime; stopping renewal",
+                        extra={
+                            "worker_id": self._job.claimed_by,
+                            "job_id": str(self._job.id),
+                            "claim_generation": self._job.claim_generation,
+                        },
+                    )
+                    return
+                wait_seconds = min(wait_seconds, remaining)
+            if self._stop_event.wait(timeout=wait_seconds):
+                return
+            if self._deadline is not None and time.monotonic() >= self._deadline:
+                self._lease_lost.set()
+                logger.warning(
+                    "Worker exceeded max job lease lifetime; stopping renewal",
+                    extra={
+                        "worker_id": self._job.claimed_by,
+                        "job_id": str(self._job.id),
+                        "claim_generation": self._job.claim_generation,
+                    },
+                )
+                return
             try:
                 renewed = self._renew_fn(self._job)
             except Exception as exc:  # noqa: BLE001

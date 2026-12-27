@@ -103,8 +103,10 @@ def test_rate_limit_headers_and_config_validation() -> None:
         _settings(redis_url="http://localhost:6379/0")
     with pytest.raises(ValidationError):
         _settings(rate_limit_key_secret=SecretStr("too-short"))
-    assert _settings(redis_url="rediss://redis.prod.example:6380/0").redis_url.startswith(
-        "rediss://"
+    assert (
+        _settings(redis_url="rediss://redis.prod.example:6380/0")
+        .redis_url.get_secret_value()
+        .startswith("rediss://")
     )
 
 

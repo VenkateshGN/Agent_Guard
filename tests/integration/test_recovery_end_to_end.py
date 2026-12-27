@@ -577,9 +577,61 @@ def test_scenario_d_and_e_simulated_crash_after_phase1_and_after_provider(
         res_d = recon_d.reconcile_execution(s, execution_id=ex_d)
         assert res_d.outcome is ReconciliationOutcome.ABSENT
     with get_session_factory()() as s:
-        assert_recovery_invariants(s, action_id=act_d, expected_key=key_d)
-        assert s.get(RecoveryDecision, dec_d).status == RecoveryDecisionStatus.APPROVED.value
+        ex_d_row = assert_recovery_invariants(s, action_id=act_d, expected_key=key_d)
+        assert ex_d_row.status == ExecutionState.UNKNOWN.value
+        assert ex_d_row.completed_at is None
+        attempts_d = (
+            s.execute(
+                select(ExecutionAttempt)
+                .where(ExecutionAttempt.execution_id == ex_d)
+                .order_by(ExecutionAttempt.attempt_number)
+            )
+            .scalars()
+            .all()
+        )
+        assert len(attempts_d) == 2
+        assert attempts_d[-1].status == ExecutionAttemptStatus.UNKNOWN.value
+        dec_d_row = s.get(RecoveryDecision, dec_d)
+        assert dec_d_row is not None
+        assert dec_d_row.status == RecoveryDecisionStatus.CANCELLED.value
+        cancel_evs = (
+            s.execute(
+                select(AuditEvent).where(
+                    AuditEvent.execution_id == ex_d,
+                    AuditEvent.event_type == "recovery.decision_cancelled",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(cancel_evs) == 1
+        assert cancel_evs[0].event_data["reason_codes"] == ["RECONCILE_ABSENT"]
         assert adapter_d.execute_calls == 0
+        assert adapter_d.side_effect_count == 0
+
+    # H-02: cancelled decision D1 cannot execute again, while a fresh decision D2 can be created.
+    rec_d = RecoveryDecisionService(
+        adapter_registry=AdapterRegistry(adapters=(adapter_d,)),
+        reconciliation_service=recon_d,
+        settings=settings,
+    )
+    with get_session_factory()() as s, pytest.raises(ConflictError):
+        rec_d.execute_decision(s, reviewer=_REV, decision_id=dec_d)
+    with get_session_factory()() as s:
+        act_d_row = s.get(ActionRequest, act_d)
+        assert act_d_row is not None
+        agent_d = s.get(Agent, act_d_row.agent_id)
+        assert agent_d is not None
+        d2 = rec_d.create_decision(
+            s,
+            agent=agent_d,
+            execution_id=ex_d,
+            requested_action=RecoveryAction.RETRY,
+        )
+        assert d2.id != dec_d
+        assert d2.recovery_action is RecoveryAction.RETRY
+        assert adapter_d.execute_calls == 0
+        assert adapter_d.side_effect_count == 0
 
     # Scenario E: provider committed side effect, crash before Phase 3.
     adapter_e = FaultInjectingAdapter()
@@ -783,7 +835,7 @@ def test_scenario_g_and_h_duplicates_and_concurrent_execution_race(
         # Second simultaneous execute_decision MUST fail closed while Attempt 2 is STARTED.
         with get_session_factory()() as sx2, pytest.raises(ConflictError) as exc_info:
             rec_svc.execute_decision(sx2, reviewer=_REV, decision_id=dec_id)
-        assert exc_info.value.code == "EXECUTION_NOT_RETRYABLE"
+        assert exc_info.value.code == "RECOVERY_DECISION_ALREADY_ATTEMPTED"
         release.set()
         res = future.result(timeout=5.0)
 
@@ -880,3 +932,159 @@ def test_scenario_i_and_j_categories_policy_deny_and_zero_secret_leak(
             "RAW_5XX_EXCEPTION_SECRET_5F",
         ):
             assert secret not in blob
+
+
+def test_h02_absent_reconciliation_unblocks_fresh_retry_without_duplicate_side_effect(
+    env5f: tuple[list[UUID], list[UUID]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """H-02 live PG lifecycle: ambiguous retry -> ABSENT cancels D1 -> fresh D2 succeeds once."""
+    import time
+
+    agent_ids, policy_ids = env5f
+    # Attempt #1: TIMEOUT (no side effect). Reconcile #1: ABSENT.
+    # Attempt #2 (D1): UNKNOWN (no side effect). Reconcile #2: ABSENT -> D1 CANCELLED.
+    # Attempt #3 (D2): SUCCEEDED (exactly 1 side effect recorded in adapter ledger).
+    adapter = FaultInjectingAdapter(
+        execute_steps=[
+            FaultScriptStep(kind="TIMEOUT", error_type="NETWORK_TIMEOUT"),
+            FaultScriptStep(kind="UNKNOWN", error_type="CONNECTION_RESET"),
+            FaultScriptStep(
+                kind="SUCCEEDED",
+                external_reference="ref_h02_final_ok",
+                result_summary={"status": "refunded"},
+            ),
+        ],
+        reconcile_outcomes=[
+            ReconciliationOutcome.ABSENT,
+            ReconciliationOutcome.ABSENT,
+        ],
+    )
+    settings = _settings(
+        recovery_max_retry_attempts=3,
+        reconciliation_max_attempts=3,
+        reconciliation_backoff_seconds=1.0,
+        recovery_retry_backoff_seconds=1.0,
+    )
+    exec_svc, _, recon_svc, _, rec_svc = _wire_app_adapter(monkeypatch, adapter, settings)
+
+    with get_session_factory()() as s:
+        agent, raw_key = _provision_agent_and_policy(
+            s, agent_ids, policy_ids, action_type="payment.refund", effect=PolicyEffect.ALLOW
+        )
+        agent_id = agent.id
+
+    app = create_app()
+    with TestClient(app) as client:
+        action_id, _ = _submit_and_approve(
+            client,
+            raw_key=raw_key,
+            action_type="payment.refund",
+            payload={"order_id": "ord_h02", "amount": 50, "currency": "USD"},
+            idem_key=f"idem-h02-{uuid4().hex}",
+        )
+
+    # Step 1: Original attempt becomes ambiguous (TIMEOUT -> Execution UNKNOWN), reconcile ABSENT.
+    with get_session_factory()() as s:
+        ag = s.get(Agent, agent_id)
+        assert ag is not None
+        out1 = exec_svc.execute_action(s, agent=ag, action_id=action_id)
+        exec_id = out1.response.id
+        assert out1.response.status is ExecutionState.UNKNOWN
+    with get_session_factory()() as s:
+        r1 = recon_svc.reconcile_execution(s, execution_id=exec_id)
+        assert r1.outcome is ReconciliationOutcome.ABSENT
+        assert r1.execution_status is ExecutionState.UNKNOWN
+    assert adapter.side_effect_count == 0
+
+    # Step 2: Create and approve recovery decision D1 (RETRY).
+    with get_session_factory()() as s:
+        ag = s.get(Agent, agent_id)
+        assert ag is not None
+        d1 = rec_svc.create_decision(
+            s, agent=ag, execution_id=exec_id, requested_action=RecoveryAction.RETRY
+        )
+        d1_id = d1.id
+        if d1.status is RecoveryDecisionStatus.PENDING:
+            d1 = rec_svc.approve_decision(s, reviewer=_REV, decision_id=d1_id)
+        assert d1.status is RecoveryDecisionStatus.APPROVED
+
+    # Step 3-4: Wait out retry backoff, then D1 starts Attempt #2 (UNKNOWN; D1 stays APPROVED).
+    time.sleep(1.05)
+    with get_session_factory()() as s:
+        ex_d1 = rec_svc.execute_decision(s, reviewer=_REV, decision_id=d1_id)
+        assert ex_d1.execution_status is ExecutionState.UNKNOWN
+    with get_session_factory()() as s:
+        assert s.get(RecoveryDecision, d1_id).status == RecoveryDecisionStatus.APPROVED.value
+    assert adapter.side_effect_count == 0
+
+    # Step 5-6: Authoritative ABSENT reconciliation cancels D1 with RECONCILE_ABSENT.
+    time.sleep(1.05)
+    with get_session_factory()() as s:
+        r2 = recon_svc.reconcile_execution(s, execution_id=exec_id)
+        assert r2.outcome is ReconciliationOutcome.ABSENT
+        assert r2.execution_status is ExecutionState.UNKNOWN
+    with get_session_factory()() as s:
+        d1_row = s.get(RecoveryDecision, d1_id)
+        assert d1_row is not None
+        assert d1_row.status == RecoveryDecisionStatus.CANCELLED.value
+        assert d1_row.status != RecoveryDecisionStatus.EXECUTED.value
+        cancels = (
+            s.execute(
+                select(AuditEvent).where(
+                    AuditEvent.execution_id == exec_id,
+                    AuditEvent.event_type == "recovery.decision_cancelled",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(cancels) == 1
+        assert cancels[0].event_data["reason_codes"] == ["RECONCILE_ABSENT"]
+
+    # Step 7: D1 cannot be executed again.
+    with get_session_factory()() as s, pytest.raises(ConflictError):
+        rec_svc.execute_decision(s, reviewer=_REV, decision_id=d1_id)
+
+    # Step 8: Fresh recovery decision D2 (RETRY) can be created and approved.
+    with get_session_factory()() as s:
+        ag = s.get(Agent, agent_id)
+        assert ag is not None
+        d2 = rec_svc.create_decision(
+            s, agent=ag, execution_id=exec_id, requested_action=RecoveryAction.RETRY
+        )
+        d2_id = d2.id
+        assert d2_id != d1_id
+        if d2.status is RecoveryDecisionStatus.PENDING:
+            d2 = rec_svc.approve_decision(s, reviewer=_REV, decision_id=d2_id)
+        assert d2.status is RecoveryDecisionStatus.APPROVED
+
+    # Step 9: Wait out retry backoff, then D2 executes Attempt #3 once with stable idemp key.
+    time.sleep(1.05)
+    with get_session_factory()() as s:
+        ex_d2 = rec_svc.execute_decision(s, reviewer=_REV, decision_id=d2_id)
+        assert ex_d2.execution_status is ExecutionState.SUCCEEDED
+    with get_session_factory()() as s:
+        ex_final = assert_recovery_invariants(s, action_id=action_id)
+        assert ex_final.status == ExecutionState.SUCCEEDED.value
+        assert ex_final.external_reference == "ref_h02_final_ok"
+        assert s.get(ActionRequest, action_id).status == ActionState.COMPLETED.value
+        assert s.get(RecoveryDecision, d1_id).status == RecoveryDecisionStatus.CANCELLED.value
+        assert s.get(RecoveryDecision, d2_id).status == RecoveryDecisionStatus.EXECUTED.value
+        atts = (
+            s.execute(
+                select(ExecutionAttempt)
+                .where(ExecutionAttempt.execution_id == exec_id)
+                .order_by(ExecutionAttempt.attempt_number)
+            )
+            .scalars()
+            .all()
+        )
+        assert [a.status for a in atts] == [
+            ExecutionAttemptStatus.TIMEOUT.value,
+            ExecutionAttemptStatus.UNKNOWN.value,
+            ExecutionAttemptStatus.SUCCEEDED.value,
+        ]
+    assert adapter.execute_calls == 3
+    assert adapter.side_effect_count == 1
+    assert len(set(adapter.recorded_keys)) == 1

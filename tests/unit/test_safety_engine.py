@@ -90,7 +90,7 @@ def test_negative_zero_and_bool_amount_handling() -> None:
         FakeAction(action_type="payment.refund", requested_payload={"order_id": "o1", "amount": -1})
     )
     assert neg_refund.passed is False
-    assert "NEGATIVE_AMOUNT" in neg_refund.reason_codes
+    assert "NON_POSITIVE_AMOUNT" in neg_refund.reason_codes
 
     neg_payout = evaluate_safety(
         FakeAction(action_type="payment.payout", requested_payload={"amount": -0.01})
@@ -98,11 +98,24 @@ def test_negative_zero_and_bool_amount_handling() -> None:
     assert neg_payout.passed is False
     assert "NEGATIVE_AMOUNT" in neg_payout.reason_codes
 
-    # Zero is accepted where the specification allows non-negative amounts.
-    zero = evaluate_safety(
+    # payment.refund requires a strictly positive amount (zero and missing must fail closed).
+    zero_refund = evaluate_safety(
         FakeAction(action_type="payment.refund", requested_payload={"order_id": "o1", "amount": 0})
     )
-    assert zero.passed is True
+    assert zero_refund.passed is False
+    assert "NON_POSITIVE_AMOUNT" in zero_refund.reason_codes
+
+    missing_refund_amt = evaluate_safety(
+        FakeAction(action_type="payment.refund", requested_payload={"order_id": "o1"})
+    )
+    assert missing_refund_amt.passed is False
+    assert "MISSING_REQUIRED_PAYLOAD_FIELD" in missing_refund_amt.reason_codes
+
+    # Zero is still accepted where the specification allows non-negative amounts.
+    zero_payout = evaluate_safety(
+        FakeAction(action_type="payment.payout", requested_payload={"amount": 0})
+    )
+    assert zero_payout.passed is True
 
     # Actions without an applicable amount rule (e.g., inventory.read) allow negative amounts.
     adj_without_spec = evaluate_safety(

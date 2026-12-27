@@ -18,6 +18,7 @@ from app.core.exceptions import (
     ResourceNotFoundError,
 )
 from app.core.logging import get_logger
+from app.core.pagination import validate_page_offset
 from app.db.models.action_request import ActionRequest
 from app.db.models.agent import Agent
 from app.modules.audit.repository import AuditRepository
@@ -257,6 +258,7 @@ class GatewayService:
         correlation_id: str | None = None,
     ) -> tuple[list[ActionRequest], int]:
         """List paginated actions owned strictly by the authenticated agent."""
+        validate_page_offset(offset)
         return self._gateway_repo.list_actions_for_agent(
             session,
             agent_id=agent.id,

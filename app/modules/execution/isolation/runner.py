@@ -240,6 +240,9 @@ class _BoundedPipeReader:
         except (OSError, ValueError):
             pass
 
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
     def join(self, timeout: float) -> None:
         self._thread.join(timeout=timeout)
 
@@ -399,28 +402,31 @@ class SubprocessExecutionRunner:
                 telemetry=telemetry,
             )
 
-        overflow_event = threading.Event()
-        stdout_reader = _BoundedPipeReader(
-            proc.stdout,
-            max_bytes=self._max_resp_bytes,
-            overflow_event=overflow_event,
-        )
-        stderr_reader = _BoundedPipeReader(
-            proc.stderr,
-            max_bytes=self._max_stderr_bytes,
-            overflow_event=overflow_event,
-        )
-        stdout_reader.start()
-        stderr_reader.start()
-
-        writer_thread = threading.Thread(
-            target=_write_stdin_safely,
-            args=(proc.stdin, encoded_req),
-            daemon=True,
-        )
-        writer_thread.start()
-
+        stdout_reader: _BoundedPipeReader | None = None
+        stderr_reader: _BoundedPipeReader | None = None
+        writer_thread: threading.Thread | None = None
         try:
+            overflow_event = threading.Event()
+            stdout_reader = _BoundedPipeReader(
+                proc.stdout,
+                max_bytes=self._max_resp_bytes,
+                overflow_event=overflow_event,
+            )
+            stderr_reader = _BoundedPipeReader(
+                proc.stderr,
+                max_bytes=self._max_stderr_bytes,
+                overflow_event=overflow_event,
+            )
+            stdout_reader.start()
+            stderr_reader.start()
+
+            writer_thread = threading.Thread(
+                target=_write_stdin_safely,
+                args=(proc.stdin, encoded_req),
+                daemon=True,
+            )
+            writer_thread.start()
+
             monotonic_deadline = started + deadline
             timed_out = False
             while proc.poll() is None:
@@ -571,4 +577,11 @@ class SubprocessExecutionRunner:
             self._log_telemetry(adapter_name=adapter_name, command=command, telemetry=telemetry)
             return IsolationOutcome(result=adapter_result, telemetry=telemetry)
         finally:
+            if proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    self._terminate_and_reap(proc, force_immediately=True)
             _close_pipes_safely(proc)
+            for thread in (stdout_reader, stderr_reader, writer_thread):
+                if thread is not None and thread.is_alive():
+                    with contextlib.suppress(Exception):
+                        thread.join(timeout=1.0)

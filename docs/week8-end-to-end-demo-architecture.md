@@ -1,7 +1,7 @@
 # AgentGuard — Week 8 Step 8A: End-to-End Demo Architecture
 
-**Status:** Implemented (Steps 8A–8D complete; Step 8E documentation complete — live PG16 final regression pending Docker Desktop)  
-**Branch:** `week8-e2e-showcase` (branched from Week 7 `master` checkpoint `90789d4dc33d0da2ea0ebaf3cfb2d6581945ab0f`)  
+**Status:** Complete & Merged into `master` via PR #1 (`f12d11bb3cf5e7477c1493cd26f05a35752e10b2`); backend regression verified at `577 passed, 1 skipped` (opt-in live Stripe Test Mode)  
+**Feature branch (preserved):** `week8-e2e-showcase` at `d6452510ce69ad6f6db6382e7e5d2a7c7be56429` (branched from Week 7 `master` checkpoint `90789d4dc33d0da2ea0ebaf3cfb2d6581945ab0f`)  
 **Alembic head:** `d7f2a9c4b1e8` (12 PostgreSQL tables — zero schema changes in Week 8)
 
 ---
@@ -78,7 +78,7 @@ Direct inspection of the Week 7 baseline (`90789d4`) confirmed the existing reus
      - **Scenario B2 (True hard subprocess timeout before response returns):** Provider creates **exactly one** refund record and hangs past `execution_timeout_seconds`. `SubprocessExecutionRunner` kills the child process (`HardExecutionTimeout`), recording `ExecutionAttempt.TIMEOUT`, `Execution.UNKNOWN`, `external_reference = NULL`. Diagnosis returns `NETWORK_TIMEOUT` + `POTENTIALLY_EXECUTED` (`may_have_executed = True`, Rule 4 `attempt_timeout`). Recovery proposes `RECONCILE` (never `RETRY`). Background worker runs reconciliation, adapter honestly returns `INDETERMINATE`, preserving `UNKNOWN` (and escalating to `ESCALATED` after `reconciliation_max_attempts`). Provider side-effect count stays `1`; blind retries stay `0`.
 
 3. **Dashboard Pre-Execution Timeline Gap (UX — fix in Step 8D):**
-   - `app/modules/dashboard/repository.py:487` loads `audit_events` for `GET /api/v1/dashboard/executions/{execution_id}` filtered to `AuditEvent.execution_id == execution_id` ordered `DESC` (newest first). Pre-execution events (`action.received`, `action.evaluated`, `approval.created`, `approval.approved`) have `execution_id = NULL` and are attached to `GET /api/v1/dashboard/actions/{action_id}`.
+   - `app/modules/dashboard/repository.py:487` loads `audit_events` for `GET /api/v1/dashboard/executions/{execution_id}` filtered to `AuditEvent.execution_id == execution_id` ordered `DESC` (newest first). Pre-execution events (`action.received`, `action.evaluated`, `approval.requested`, `approval.approved`) have `execution_id = NULL` and are attached to `GET /api/v1/dashboard/actions/{action_id}`.
    - **Resolution (Step 8D):** Fetch `getActionDetail(execution.action_id)` alongside `getExecutionDetail(execution_id)` in `ExecutionDetails.tsx`, deduplicate by event `id`, and render a single chronological (`ASC`) lifecycle timeline — zero backend schema or API changes required. Also refine `StatusBadge` / legend so `TIMEOUT`, `UNKNOWN`, `INDETERMINATE`, `FAILED`, `SUCCEEDED`, `VERIFIED`, and `DISCREPANCY` are unmistakably distinct, and update the stale `"Step 6D"` text in `frontend/src/pages/Recovery.tsx`.
 
 4. **Demo Policy & Permission Provisioning:**
@@ -430,4 +430,4 @@ Exact step-by-step commands, expected output, troubleshooting, and cleanup will 
 | **8B** *(done)* | `examples/langgraph_refund_agent/` (`__init__.py`, `agent.py`, `config.py`, `refund_tool.py`, `README.md`) | `tests/unit/test_langgraph_refund_agent.py` (10 passed), `tests/integration/test_langgraph_refund_agent_integration.py` (3 passed live PG16) |
 | **8C** *(done)* | `app/modules/execution/router.py`, `app/modules/recovery/router.py`, `examples/local_stripe_provider/` (`__init__.py`, `server.py`) | `tests/unit/test_adapter_registry_consistency.py` (3 passed), `tests/integration/test_week8_e2e_stripe_scenarios.py` (6 passed — A/B1/B2 × 2 live PG16) |
 | **8D** *(done)* | `frontend/src/utils/timeline.ts`, `frontend/src/components/common/LifecycleTimeline.tsx`, `ExecutionDetails.tsx`, `StatusBadge.tsx`, `Executions.tsx`, `Actions.tsx`, `AuditLogs.tsx`, `Recovery.tsx`, `Overview.tsx`, `utils/redact.ts` | `frontend/src/test/lifecycle.test.tsx` (8 passed; 23/23 total Vitest, typecheck, lint, build green) |
-| **8E** *(in progress)* | `docs/week8-end-to-end-demo-guide.md`, `docs/week8-end-to-end-demo-architecture.md`, `README.md` | Full backend, frontend, Ruff, and 2× E2E regression (live PG16 re-run requires Docker Desktop running) |
+| **8E** *(done)* | `docs/week8-end-to-end-demo-guide.md`, `docs/week8-end-to-end-demo-architecture.md`, `README.md` | Full backend regression (`577 passed, 1 skipped` live PG16), frontend (`23/23` Vitest, typecheck, lint, build), Ruff clean, PR #1 merged (`f12d11b`) |

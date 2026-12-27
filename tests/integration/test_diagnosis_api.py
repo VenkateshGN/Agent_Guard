@@ -145,9 +145,26 @@ def _seed_execution(
     )
     session.add(execution)
     session.flush()
+    created_attempts: list[ExecutionAttempt] = []
     for spec in attempts_spec:
-        session.add(ExecutionAttempt(execution_id=execution.id, **spec))
+        att = ExecutionAttempt(execution_id=execution.id, **spec)
+        session.add(att)
+        created_attempts.append(att)
+    session.flush()
     for spec in audits_spec:
+        event_data = dict(spec.get("event_data") or {})
+        if (
+            created_attempts
+            and spec["event_type"]
+            in (
+                "execution.reconciled_succeeded",
+                "execution.reconciled_failed",
+                "execution.reconciliation_absent",
+                "execution.reconciliation_indeterminate",
+            )
+            and "reconciled_attempt_id" not in event_data
+        ):
+            event_data["reconciled_attempt_id"] = str(created_attempts[-1].id)
         session.add(
             AuditEvent(
                 action_id=action.id,
@@ -157,7 +174,8 @@ def _seed_execution(
                 actor_id="test-seed",
                 description=f"seeded {spec['event_type']}",
                 correlation_id=action.correlation_id,
-                **spec,
+                event_type=spec["event_type"],
+                event_data=event_data,
             )
         )
     session.commit()

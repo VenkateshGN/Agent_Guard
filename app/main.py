@@ -14,10 +14,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import get_settings
 from app.core.exceptions import AgentGuardError, InternalServerError
+from app.core.http_middleware import RequestBodySizeLimitMiddleware, SecurityHeadersMiddleware
 from app.core.logging import configure_logging, get_logger
 from app.core.metrics import DEPENDENCY_HEALTH, record_http_request, render_metrics
 from app.core.rate_limit.exceptions import RateLimitExceededError
 from app.core.rate_limit.redis_client import get_redis_client, reset_redis_client
+from app.core.redaction import redact_string
 from app.core.telemetry import (
     configure_telemetry,
     extract_trace_context,
@@ -64,6 +66,7 @@ def _http_error_code(status_code: int) -> str:
         404: "NOT_FOUND",
         405: "METHOD_NOT_ALLOWED",
         409: "CONFLICT",
+        413: "PAYLOAD_TOO_LARGE",
         422: "VALIDATION_ERROR",
     }.get(status_code, "HTTP_ERROR")
 
@@ -96,12 +99,12 @@ def _register_exception_handlers(application: FastAPI) -> None:
         exc: FastAPIRequestValidationError,
     ) -> JSONResponse:
         correlation_id = _request_correlation_id(request)
-        # Strip raw `input` values so secrets/payloads are never echoed back in error responses.
+        # Strip raw `input` values and redact `loc`/`msg` so secrets are never echoed back.
         sanitized_errors = [
             {
-                "loc": [str(part) for part in err.get("loc", ())],
+                "loc": [redact_string(str(part)) for part in err.get("loc", ())],
                 "type": err.get("type", "value_error"),
-                "msg": err.get("msg", "Invalid value."),
+                "msg": redact_string(str(err.get("msg", "Invalid value."))),
             }
             for err in exc.errors()
         ]
@@ -124,7 +127,9 @@ def _register_exception_handlers(application: FastAPI) -> None:
         exc: StarletteHTTPException,
     ) -> JSONResponse:
         correlation_id = _request_correlation_id(request)
-        safe_message = exc.detail if isinstance(exc.detail, str) else "Request failed."
+        safe_message = (
+            redact_string(exc.detail) if isinstance(exc.detail, str) else "Request failed."
+        )
         error = AgentGuardError(
             message=safe_message,
             code=_http_error_code(exc.status_code),
@@ -186,11 +191,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.app_env,
     )
     if settings.app_env == "production" and settings.reviewer_auth_mode != "oidc":
-        logger.warning(
-            "SECURITY WARNING: Running in production with REVIEWER_AUTH_MODE=%s. "
-            "Migrate to REVIEWER_AUTH_MODE=oidc for verified reviewer identity and RBAC.",
-            settings.reviewer_auth_mode,
+        raise RuntimeError(
+            f"Refusing to start in production with REVIEWER_AUTH_MODE="
+            f"{settings.reviewer_auth_mode!r}; REVIEWER_AUTH_MODE=oidc is required."
         )
+    if settings.app_env == "production" and not settings.rate_limit_enabled:
+        raise RuntimeError("Refusing to start in production with RATE_LIMIT_ENABLED=false.")
     yield
     shutdown_telemetry()
     reset_redis_client()
@@ -201,11 +207,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     """Create and configure the AgentGuard FastAPI application instance."""
     settings = get_settings()
+    is_production = settings.app_env == "production"
     application = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         description="AI Agent Safety, Execution Monitoring and Intelligent Recovery Middleware",
         lifespan=lifespan,
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
+        openapi_url=None if is_production else "/openapi.json",
     )
 
     if settings.cors_allowed_origins:
@@ -311,6 +321,18 @@ def create_app() -> FastAPI:
             return Response(status_code=status.HTTP_401_UNAUTHORIZED)
         payload, content_type = render_metrics()
         return Response(content=payload, media_type=content_type)
+
+    # Outer pure ASGI middleware (last added = outermost):
+    # RequestBodySizeLimitMiddleware runs BEFORE FastAPI/BaseHTTPMiddleware JSON parsing,
+    # and SecurityHeadersMiddleware wraps every HTTP response including 400/413/5xx errors.
+    application.add_middleware(
+        RequestBodySizeLimitMiddleware,
+        max_bytes=settings.max_request_body_bytes,
+    )
+    application.add_middleware(
+        SecurityHeadersMiddleware,
+        enable_hsts=is_production,
+    )
 
     return application
 

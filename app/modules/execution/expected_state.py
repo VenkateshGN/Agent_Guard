@@ -14,6 +14,8 @@ from enum import StrEnum
 from typing import Any
 
 _CURRENCY_PATTERN = re.compile(r"^[A-Z]{3}$")
+_PAYMENT_INTENT_PATTERN = re.compile(r"^pi_[A-Za-z0-9_]{6,120}$")
+_CHARGE_PATTERN = re.compile(r"^ch_[A-Za-z0-9_]{6,120}$")
 
 
 class ExpectedStateStatus(StrEnum):
@@ -66,7 +68,24 @@ def _validate_optional_currency(payload: dict[str, Any]) -> tuple[str | None, bo
     if "currency" not in payload or payload["currency"] is None:
         return None, True
     raw = payload["currency"]
-    if not isinstance(raw, str) or not _CURRENCY_PATTERN.fullmatch(raw):
+    if not isinstance(raw, str):
+        return None, False
+    normalized = raw.strip().upper()
+    if not _CURRENCY_PATTERN.fullmatch(normalized):
+        return None, False
+    return normalized, True
+
+
+def _validate_optional_stripe_target(
+    payload: dict[str, Any],
+    *,
+    field: str,
+    pattern: re.Pattern[str],
+) -> tuple[str | None, bool]:
+    if field not in payload or payload[field] is None:
+        return None, True
+    raw = payload[field]
+    if not isinstance(raw, str) or not pattern.fullmatch(raw):
         return None, False
     return raw, True
 
@@ -89,9 +108,29 @@ def build_expected_state(
 
     if action_type == "payment.refund":
         invalid: list[str] = []
+        pi_id, pi_ok = _validate_optional_stripe_target(
+            payload, field="payment_intent_id", pattern=_PAYMENT_INTENT_PATTERN
+        )
+        ch_id, ch_ok = _validate_optional_stripe_target(
+            payload, field="charge_id", pattern=_CHARGE_PATTERN
+        )
+        if not pi_ok:
+            invalid.append("payment_intent_id")
+        if not ch_ok:
+            invalid.append("charge_id")
+        has_stripe_target = pi_id is not None or ch_id is not None
+
+        order_id_present = "order_id" in payload and payload["order_id"] is not None
         order_id = payload.get("order_id")
-        if not isinstance(order_id, str) or not order_id.strip():
+        valid_order_id: str | None = None
+        if order_id_present:
+            if not isinstance(order_id, str) or not order_id.strip():
+                invalid.append("order_id")
+            else:
+                valid_order_id = order_id.strip()
+        elif not has_stripe_target:
             invalid.append("order_id")
+
         amount_str = _normalize_amount(payload.get("amount"))
         if amount_str is None:
             invalid.append("amount")
@@ -105,10 +144,15 @@ def build_expected_state(
                 missing_or_invalid_fields=tuple(sorted(invalid)),
             )
         expected: dict[str, Any] = {
-            "order_id": order_id.strip(),
             "amount": amount_str,
             "expected_status": "refunded",
         }
+        if valid_order_id is not None:
+            expected["order_id"] = valid_order_id
+        if pi_id is not None:
+            expected["payment_intent_id"] = pi_id
+        if ch_id is not None:
+            expected["charge_id"] = ch_id
         if currency is not None:
             expected["currency"] = currency
         if external_reference is not None:

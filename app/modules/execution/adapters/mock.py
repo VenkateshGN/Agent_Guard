@@ -88,6 +88,7 @@ class MockExecutionAdapter:
         *,
         idempotency_key: str,
         external_reference: str | None = None,
+        timeout_seconds: float | None = None,  # noqa: ARG002 — in-memory deterministic lookup
     ) -> ReconciliationOutcome:
         """Deterministic reconciliation lookup backed by the in-memory idempotency ledger."""
         with self._lock:

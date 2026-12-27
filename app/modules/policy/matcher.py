@@ -194,6 +194,16 @@ def match_policy_conditions(
     if rules.allowed_targets is not None or rules.denied_targets is not None:
         found_target, raw_target = extract_dot_path(requested_payload, rules.target_field)
         if not found_target or raw_target is None or not isinstance(raw_target, str):
+            if effect is PolicyEffect.DENY and rules.allowed_targets is not None:
+                return ConditionMatchResult(
+                    matched=True,
+                    reason_code="MISSING_TARGET_FOR_DENY_CONDITION",
+                    reason=(
+                        "Target field is missing or invalid; DENY policy with allowed_targets "
+                        "fails closed."
+                    ),
+                    details={"field_path": f"requested_payload.{rules.target_field}"},
+                )
             return ConditionMatchResult(
                 matched=False,
                 reason_code="MISSING_TARGET_FOR_CONDITION",
@@ -202,6 +212,15 @@ def match_policy_conditions(
             )
         target_val = raw_target.strip()
         if not target_val:
+            if effect is PolicyEffect.DENY and rules.allowed_targets is not None:
+                return ConditionMatchResult(
+                    matched=True,
+                    reason_code="MISSING_TARGET_FOR_DENY_CONDITION",
+                    reason=(
+                        "Target field is blank; DENY policy with allowed_targets fails closed."
+                    ),
+                    details={"field_path": f"requested_payload.{rules.target_field}"},
+                )
             return ConditionMatchResult(
                 matched=False,
                 reason_code="MISSING_TARGET_FOR_CONDITION",
@@ -210,21 +229,29 @@ def match_policy_conditions(
             )
 
         if effect is PolicyEffect.DENY:
-            if rules.denied_targets is not None and target_val not in rules.denied_targets:
+            in_denied = rules.denied_targets is not None and target_val in rules.denied_targets
+            in_allowed = rules.allowed_targets is not None and target_val in rules.allowed_targets
+            if in_denied:
+                # Explicit denied_targets always overrides allowed_targets.
+                matched_checks.append("target")
+            elif rules.allowed_targets is not None:
+                # DENY with allowed_targets matches every target OUTSIDE allowed_targets.
+                if in_allowed:
+                    return ConditionMatchResult(
+                        matched=False,
+                        reason_code="TARGET_IN_ALLOWED_LIST",
+                        reason="Action target is exempt via allowed_targets.",
+                        details={"field_path": f"requested_payload.{rules.target_field}"},
+                    )
+                matched_checks.append("target")
+            else:
+                # DENY with denied_targets only does not match unlisted targets.
                 return ConditionMatchResult(
                     matched=False,
                     reason_code="TARGET_NOT_IN_DENIED_LIST",
                     reason="Action target is not listed in denied_targets.",
                     details={"field_path": f"requested_payload.{rules.target_field}"},
                 )
-            if rules.allowed_targets is not None and target_val not in rules.allowed_targets:
-                return ConditionMatchResult(
-                    matched=False,
-                    reason_code="TARGET_NOT_ALLOWED",
-                    reason="Action target is not in allowed_targets.",
-                    details={"field_path": f"requested_payload.{rules.target_field}"},
-                )
-            matched_checks.append("target")
         else:
             if rules.denied_targets is not None and target_val in rules.denied_targets:
                 return ConditionMatchResult(
@@ -265,6 +292,16 @@ def match_policy_conditions(
     if rules.min_amount is not None or rules.max_amount is not None:
         amt_status, amt_value = _extract_strict_decimal(requested_payload, rules.amount_field)
         if amt_status == "missing":
+            if effect is PolicyEffect.DENY:
+                return ConditionMatchResult(
+                    matched=True,
+                    reason_code="MISSING_AMOUNT_FOR_DENY_CONDITION",
+                    reason=(
+                        "Amount field is missing; conditional DENY policy fails closed "
+                        "to prevent bypassing amount bounds."
+                    ),
+                    details={"field_path": f"requested_payload.{rules.amount_field}"},
+                )
             return ConditionMatchResult(
                 matched=False,
                 reason_code="MISSING_AMOUNT_FOR_CONDITION",
@@ -272,6 +309,16 @@ def match_policy_conditions(
                 details={"field_path": f"requested_payload.{rules.amount_field}"},
             )
         if amt_status != "ok" or amt_value is None:
+            if effect is PolicyEffect.DENY:
+                return ConditionMatchResult(
+                    matched=True,
+                    reason_code="INVALID_AMOUNT_FOR_DENY_CONDITION",
+                    reason=(
+                        "Amount field is invalid; conditional DENY policy fails closed "
+                        "to prevent bypassing amount bounds."
+                    ),
+                    details={"field_path": f"requested_payload.{rules.amount_field}"},
+                )
             return ConditionMatchResult(
                 matched=False,
                 reason_code="INVALID_AMOUNT_FOR_CONDITION",

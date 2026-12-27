@@ -56,8 +56,9 @@ Set-Location C:\Users\venuv\Downloads\Agent_Guard
 uv python install 3.12
 uv sync --group integrations
 
-# Standalone Python SDK (editable install)
+# Standalone Python SDK (editable install — always run AFTER uv sync)
 uv pip install -e ./sdk/python
+uv run python -c "import agentguard; print('AgentGuard SDK import successful')"
 
 # React Dashboard
 Set-Location frontend
@@ -76,7 +77,7 @@ If setting up from scratch, copy `.env.example` to `.env` and populate strong lo
 ```powershell
 Copy-Item .env.example .env
 # Generate 32+ character local secrets (do not commit):
-# python -c "import secrets; print(secrets.token_urlsafe(32))"
+# uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
 Key environment variable names used in the demo:
@@ -86,7 +87,7 @@ Key environment variable names used in the demo:
 | `DATABASE_URL` | `postgresql+psycopg://agentguard:<PASSWORD>@localhost:5433/agentguard` | API, Worker, CLI, Alembic |
 | `REDIS_URL` | `redis://localhost:6379/0` | API rate limiting |
 | `API_KEY_PEPPER` | `<32+_CHAR_RANDOM_SECRET>` | API, CLI (HMAC-SHA256 agent keys) |
-| `REVIEWER_AUTH_MODE` | `legacy_shared_key` *(or `hybrid` / `oidc`)* | API |
+| `REVIEWER_AUTH_MODE` | `legacy_shared_key` *(or `hybrid` for dashboard + OIDC APIs; `oidc`-only is not supported by the React dashboard UI yet)* | API |
 | `REVIEWER_API_KEY` | `<32+_CHAR_RANDOM_SECRET>` | API, Dashboard login |
 | `EXECUTION_ISOLATION_ENABLED` | `true` | API, Worker |
 | `STRIPE_REFUND_ADAPTER_ENABLED` | `true` | API, Worker (via `build_adapter_registry`) |
@@ -128,6 +129,8 @@ uv run alembic current
 ## 4. Start the Local Stripe-Compatible Provider (Terminal 1)
 
 Loopback-only (`127.0.0.1:9110`), zero external network calls, deterministic refund IDs (`re_demo_000001`, …):
+
+> **Currency Note:** The local test provider (`examples/local_stripe_provider/server.py`) currently hardcodes `"currency": "usd"` on created refunds. Use `--currency USD` in manual demo scenarios; non-USD requests (for example, `EUR`) will trigger a `CURRENCY_MISMATCH` discrepancy during outcome verification.
 
 ```powershell
 Set-Location C:\Users\venuv\Downloads\Agent_Guard
@@ -195,6 +198,8 @@ npm run dev
 
 Open `http://localhost:5173`. Sign in with your configured `REVIEWER_API_KEY` and any valid `X-Reviewer-ID` (e.g., `demo-reviewer`). Credentials stay strictly in memory for the current browser tab — never stored in `localStorage` or `sessionStorage`.
 
+> **Auth Mode Requirement:** The React login form sends `X-Reviewer-Key` and `X-Reviewer-ID` only (it does not provide an OIDC Bearer JWT login flow). The backend must run with `REVIEWER_AUTH_MODE=legacy_shared_key` or `hybrid` to sign in via the dashboard UI.
+
 ---
 
 ## 8. Provision a Demo Agent & Policy (Terminal 5)
@@ -259,7 +264,7 @@ $env:AGENTGUARD_API_KEY = "<PASTE_PROVISIONED_AGENT_API_KEY>"
 Invoke-RestMethod -Method Post http://127.0.0.1:9110/_demo/reset
 ```
 
-2. Run the external LangGraph refund agent (exits with `APPROVAL_REQUIRED`):
+2. Run the external LangGraph refund agent (exits with `APPROVAL_REQUIRED`; uses `USD` to match the local provider's hardcoded currency):
 ```powershell
 uv run python -m examples.langgraph_refund_agent.agent `
   --order-id ORD-A-1001 `
@@ -343,7 +348,86 @@ Invoke-RestMethod -Method Post http://127.0.0.1:9110/_demo/mode `
   -Body '{"mode":"hang_after_create","hang_seconds":8.0}'
 ```
 
-2. Run the API and Worker with a short trusted timeout override for `stripe-refund-test` (e.g., `EXECUTION_ADAPTER_TIMEOUT_OVERRIDES='{"stripe-refund-test": 3.0}'` and `RECONCILIATION_MAX_ATTEMPTS=2`), then submit, approve, and resume with `--request-recovery-decision`.
+2. Restart the API (and optionally the Worker, if testing automatic reconciliation) with a short trusted timeout override for `stripe-refund-test`:
+```powershell
+$env:STRIPE_REFUND_ADAPTER_ENABLED = "true"
+$env:STRIPE_TEST_API_KEY = "sk_test_<SYNTHETIC_DEMO_KEY_NOT_REAL>"
+$env:STRIPE_API_BASE_URL = "http://127.0.0.1:9110"
+$env:EXECUTION_ISOLATION_ENABLED = "true"
+$env:EXECUTION_ADAPTER_TIMEOUT_OVERRIDES = '{"stripe-refund-test": 3.0}'
+$env:RECONCILIATION_MAX_ATTEMPTS = "2"
+# Optional: lower backoff from the 30s default for a faster manual walkthrough (bounds: 1-3600s)
+$env:RECONCILIATION_BACKOFF_SECONDS = "2"
+
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+> **Note:** For deterministic *manual* triggering of reconciliation steps below, keep the background worker stopped (or wait for the worker to process `UNKNOWN_EXECUTION_RECONCILIATION` automatically on its interval).
+
+3. In the agent terminal, submit the refund request (`--no-wait` exits with `APPROVAL_REQUIRED`):
+```powershell
+uv run python -m examples.langgraph_refund_agent.agent `
+  --order-id ORD-B2-1001 `
+  --amount 2500 `
+  --currency USD `
+  --payment-intent-id pi_demo_b2_123456 `
+  --idempotency-key refund-demo-b2-001 `
+  --no-wait
+```
+
+Record the printed `action_id` and `approval_id`.
+
+4. Approve the pending refund using reviewer credentials:
+```powershell
+$revHeaders = @{
+    "X-Reviewer-Key" = "<YOUR_REVIEWER_API_KEY>"
+    "X-Reviewer-ID"  = "demo-reviewer"
+}
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:8000/api/v1/approvals/<APPROVAL_ID>/approve" `
+  -Headers $revHeaders `
+  -ContentType "application/json" `
+  -Body '{"comment":"Approved Scenario B2 refund."}'
+```
+
+5. Resume the LangGraph agent with the **same** `action_id` and `idempotency_key`, adding `--request-recovery-decision`:
+```powershell
+uv run python -m examples.langgraph_refund_agent.agent `
+  --order-id ORD-B2-1001 `
+  --amount 2500 `
+  --currency USD `
+  --payment-intent-id pi_demo_b2_123456 `
+  --idempotency-key refund-demo-b2-001 `
+  --resume-action-id <ACTION_ID> `
+  --request-recovery-decision
+```
+
+Record the printed `execution_id`. Expected summary fields:
+- `outcome = "UNKNOWN"`, `execution_status = "UNKNOWN"`, `external_reference = null`
+- `diagnosis_category = "NETWORK_TIMEOUT"`, `diagnosis_certainty = "POTENTIALLY_EXECUTED"`, `may_have_executed = true`
+- `recovery_action = "RECONCILE"` (never `RETRY`)
+
+6. Inspect provider state and failure diagnosis:
+```powershell
+Invoke-RestMethod http://127.0.0.1:9110/_demo/state | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/executions/<EXECUTION_ID>/diagnosis" -Headers $revHeaders | ConvertTo-Json -Depth 5
+```
+
+7. Trigger manual reconciliation twice (waiting past `RECONCILIATION_BACKOFF_SECONDS` between calls; calling too early returns HTTP `409 RECONCILIATION_BACKOFF_ACTIVE`):
+```powershell
+# Attempt #1 -> outcome = INDETERMINATE, execution_status = UNKNOWN
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:8000/api/v1/executions/<EXECUTION_ID>/reconcile" `
+  -Headers $revHeaders | ConvertTo-Json -Depth 5
+
+# Wait past reconciliation backoff (3s if RECONCILIATION_BACKOFF_SECONDS=2; 31s if using 30s default)
+Start-Sleep -Seconds 3
+
+# Attempt #2 (reaches RECONCILIATION_MAX_ATTEMPTS=2) -> execution_status = ESCALATED, action_status = ESCALATED
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:8000/api/v1/executions/<EXECUTION_ID>/reconcile" `
+  -Headers $revHeaders | ConvertTo-Json -Depth 5
+```
 
 Or run the automated live PostgreSQL + subprocess isolation test (2× determinism):
 ```powershell
@@ -403,19 +487,32 @@ Set-Location ..
 
 ### Verify Zero Leftover Test Rows & Clean Up Demo Data
 
+Use a single-quoted PowerShell here-string (`@' ... '@`) so quotes and `*` are not mangled by PowerShell parsing:
+
 ```powershell
-uv run python -c "
+@'
 from sqlalchemy import text
 from app.db.session import get_engine
+
 tables = [
-    'agents','agent_api_keys','agent_permissions','policies',
-    'action_requests','risk_assessments','approvals','executions',
-    'execution_attempts','recovery_decisions','audit_events','background_jobs'
+    "agents",
+    "agent_api_keys",
+    "agent_permissions",
+    "policies",
+    "action_requests",
+    "risk_assessments",
+    "approvals",
+    "executions",
+    "execution_attempts",
+    "recovery_decisions",
+    "audit_events",
+    "background_jobs",
 ]
-with get_engine().connect() as c:
-    for t in tables:
-        print(f'{t}={c.execute(text(f\"SELECT count(*) FROM {t}\")).scalar_one()}')
-"
+with get_engine().connect() as conn:
+    for table in tables:
+        count = conn.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
+        print(f"{table}={count}")
+'@ | uv run python -
 ```
 
 To reset only the local Stripe-compatible test provider:
@@ -423,7 +520,142 @@ To reset only the local Stripe-compatible test provider:
 Invoke-RestMethod -Method Post http://127.0.0.1:9110/_demo/reset
 ```
 
-To remove the demo agent/policy created manually in Section 8, delete them via SQL or stop Docker services cleanly (**never** run `docker compose down -v` unless you intentionally want to wipe local volumes):
+To remove **only** the demo records created for `demo-refund-agent` and `demo-refund-approval` (leaving all other rows intact), run this FK-ordered, scoped cleanup. It deletes referencing `background_jobs` and `audit_events` rows **first** (before `ON DELETE SET NULL` FKs can clear their links), then removes dependent `RESTRICT` rows bottom-up, and finally removes the `demo-refund-approval` policy only if no other `agent_permissions` reference it:
+
+```powershell
+@'
+from sqlalchemy import text
+from app.db.session import get_engine
+
+AGENT_NAME = "demo-refund-agent"
+POLICY_NAME = "demo-refund-approval"
+
+with get_engine().begin() as conn:
+    agent_ids = conn.execute(
+        text("SELECT id FROM agents WHERE name = :name"),
+        {"name": AGENT_NAME},
+    ).scalars().all()
+
+    if agent_ids:
+        params = {"agent_ids": agent_ids}
+        action_ids = conn.execute(
+            text("SELECT id FROM action_requests WHERE agent_id = ANY(:agent_ids)"),
+            params,
+        ).scalars().all()
+        exec_ids = (
+            conn.execute(
+                text("SELECT id FROM executions WHERE action_id = ANY(:action_ids)"),
+                {"action_ids": action_ids},
+            ).scalars().all()
+            if action_ids
+            else []
+        )
+        decision_ids = (
+            conn.execute(
+                text("SELECT id FROM recovery_decisions WHERE execution_id = ANY(:exec_ids)"),
+                {"exec_ids": exec_ids},
+            ).scalars().all()
+            if exec_ids
+            else []
+        )
+
+        # 1. Inspect counts before deleting
+        print(
+            "Scoped demo targets:",
+            f"agents={len(agent_ids)}",
+            f"actions={len(action_ids)}",
+            f"executions={len(exec_ids)}",
+            f"recovery_decisions={len(decision_ids)}",
+        )
+
+        # 2. Delete referencing background_jobs & audit_events first (before SET NULL triggers)
+        deleted_jobs = conn.execute(
+            text(
+                """
+                DELETE FROM background_jobs
+                WHERE action_request_id = ANY(:action_ids)
+                   OR execution_id = ANY(:exec_ids)
+                   OR recovery_decision_id = ANY(:decision_ids)
+                """
+            ),
+            {"action_ids": action_ids, "exec_ids": exec_ids, "decision_ids": decision_ids},
+        ).rowcount
+        deleted_audits = conn.execute(
+            text(
+                """
+                DELETE FROM audit_events
+                WHERE agent_id = ANY(:agent_ids)
+                   OR action_id = ANY(:action_ids)
+                   OR execution_id = ANY(:exec_ids)
+                """
+            ),
+            {"agent_ids": agent_ids, "action_ids": action_ids, "exec_ids": exec_ids},
+        ).rowcount
+
+        # 3. Delete child RESTRICT tables bottom-up
+        if decision_ids:
+            conn.execute(
+                text("DELETE FROM recovery_decisions WHERE id = ANY(:ids)"),
+                {"ids": decision_ids},
+            )
+        if exec_ids:
+            conn.execute(
+                text("DELETE FROM execution_attempts WHERE execution_id = ANY(:ids)"),
+                {"ids": exec_ids},
+            )
+            conn.execute(
+                text("DELETE FROM executions WHERE id = ANY(:ids)"),
+                {"ids": exec_ids},
+            )
+        if action_ids:
+            conn.execute(
+                text("DELETE FROM approvals WHERE action_id = ANY(:ids)"),
+                {"ids": action_ids},
+            )
+            conn.execute(
+                text("DELETE FROM risk_assessments WHERE action_id = ANY(:ids)"),
+                {"ids": action_ids},
+            )
+            conn.execute(
+                text("DELETE FROM action_requests WHERE id = ANY(:ids)"),
+                {"ids": action_ids},
+            )
+
+        # 4. Delete agent permissions, API keys, and the demo agent itself
+        conn.execute(
+            text("DELETE FROM agent_permissions WHERE agent_id = ANY(:ids)"),
+            {"ids": agent_ids},
+        )
+        conn.execute(
+            text("DELETE FROM agent_api_keys WHERE agent_id = ANY(:ids)"),
+            {"ids": agent_ids},
+        )
+        conn.execute(
+            text("DELETE FROM agents WHERE id = ANY(:ids)"),
+            {"ids": agent_ids},
+        )
+        print(f"Deleted background_jobs={deleted_jobs}, audit_events={deleted_audits}")
+    else:
+        print(f"No agent named {AGENT_NAME!r} found.")
+
+    # 5. Remove demo policy only if no remaining permissions reference it
+    deleted_policies = conn.execute(
+        text(
+            """
+            DELETE FROM policies p
+            WHERE p.name = :name
+              AND NOT EXISTS (
+                  SELECT 1 FROM agent_permissions ap WHERE ap.policy_id = p.id
+              )
+            """
+        ),
+        {"name": POLICY_NAME},
+    ).rowcount
+    print(f"Deleted unused demo policies={deleted_policies}")
+'@ | uv run python -
+```
+
+Re-run the 12-table count command above to confirm zero leftover demo rows. To stop Docker services cleanly (**never** run `docker compose down -v` unless you intentionally want to wipe local volumes):
 ```powershell
 docker compose stop
 ```
@@ -449,6 +681,7 @@ docker compose stop
 
 - **Missing refund ID after timeout:** `StripeRefundTestAdapter` cannot look up refunds by `Idempotency-Key` via Stripe's REST API, so a pre-response hard timeout remains `UNKNOWN` and escalates rather than falsely retrying or reporting failure.
 - **No public admin write APIs:** Demo policies and permissions are seeded via SQLAlchemy/CLI rather than HTTP endpoints by design.
-- **Shared-key MVP reviewer auth:** `REVIEWER_AUTH_MODE=legacy_shared_key` is suitable for local demos only; staging/production should use `REVIEWER_AUTH_MODE=oidc` with RS256/ES256 JWT validation and RBAC.
+- **Shared-key MVP reviewer auth:** `REVIEWER_AUTH_MODE=legacy_shared_key` is suitable for local demos only; staging/production should use `REVIEWER_AUTH_MODE=oidc` with RS256/ES256 JWT validation and RBAC. The React dashboard login UI currently supports `legacy_shared_key` and `hybrid` only (no OIDC Bearer JWT login form yet).
+- **Local provider currency limitation:** `examples/local_stripe_provider/server.py` hardcodes `"currency": "usd"` on created refunds, so manual demo scenarios should pass `--currency USD` (other currencies may trigger `CURRENCY_MISMATCH` during outcome verification).
 - **Optional real Stripe Test Mode:** Developers with their own Stripe Test Mode key (`sk_test_...`) may manually point `STRIPE_API_BASE_URL=https://api.stripe.com` and run the opt-in test (`AGENTGUARD_RUN_LIVE_STRIPE_TESTS=1`). Never use live keys (`sk_live_` / `rk_live_`).
 - **No Kubernetes / message broker required:** The demo runs entirely on the modular monolith + PostgreSQL 16 + Redis 7 + Vite dev server.

@@ -179,6 +179,7 @@ class ExecutionAdapter(Protocol):
         *,
         idempotency_key: str,
         external_reference: str | None,
+        timeout_seconds: float | None = None,
     ) -> ReconciliationOutcome:
         """Look up the outcome of an earlier invocation outside any DB transaction."""
         ...

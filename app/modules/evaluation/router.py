@@ -7,6 +7,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.rate_limit.dependencies import enforce_rate_limit
+from app.core.rate_limit.policies import RateLimitScope
 from app.db.session import get_db
 from app.modules.evaluation.schemas import (
     EvaluationResponse,
@@ -38,6 +40,11 @@ def evaluate_action(
     db: Session = Depends(get_db),
 ) -> EvaluationResponse:
     """Run Safety -> Policy -> Risk evaluation on an owning agent's RECEIVED action."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_SUBMIT,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     outcome = _evaluation_service.evaluate_action(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = outcome.response.correlation_id
     if outcome.is_replay:
@@ -58,6 +65,11 @@ def get_evaluation(
     db: Session = Depends(get_db),
 ) -> EvaluationResponse:
     """Return safe persisted evaluation summary for an owning agent's action."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     result = _evaluation_service.get_evaluation(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = result.correlation_id
     return result
@@ -76,6 +88,11 @@ def list_risk_assessments(
     db: Session = Depends(get_db),
 ) -> RiskAssessmentListResponse:
     """List historical RiskAssessments for an owning agent's action."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     rows = _evaluation_service.list_risk_assessments(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return RiskAssessmentListResponse(

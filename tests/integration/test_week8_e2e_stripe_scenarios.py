@@ -577,11 +577,11 @@ def test_scenario_b2_unknown_reference_hard_timeout_stays_unknown_then_escalates
     -> stays UNKNOWN -> ESCALATED after max attempts (1 side effect, 0 retries, no fake ID)."""
     agent_ids, policy_ids, provider = w8c_env
     provider.reset()
-    provider.set_mode("hang_after_create", hang_seconds=8.0)
+    provider.set_mode("hang_after_create", hang_seconds=12.0)
     settings = _configure_stripe_settings(
         monkeypatch,
         provider.base_url,
-        stripe_timeout=3.0,
+        stripe_timeout=6.0,
         reconciliation_max_attempts=2,
         reconciliation_backoff_seconds=1.0,
     )
