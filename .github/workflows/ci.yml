@@ -138,3 +138,48 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+  docker:
+    name: Docker (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: api
+            file: Dockerfile.api
+            tag: agentguard-api:ci
+            smoke_import: "import app.main; print('API import OK')"
+          - target: worker
+            file: Dockerfile.worker
+            tag: agentguard-worker:ci
+            smoke_import: "import app.workers.main; print('Worker import OK')"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.target }} image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          push: false
+          load: true
+          tags: ${{ matrix.tag }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+      - name: Smoke test ${{ matrix.target }} image import
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+psycopg://ci_placeholder:ci_placeholder@127.0.0.1:5432/agentguard
+          API_KEY_PEPPER: ci-test-only-non-secret-pepper-value-32chars
+        run: >-
+          docker run --rm --entrypoint python
+          -e APP_ENV -e DATABASE_URL -e API_KEY_PEPPER
+          "${{ matrix.tag }}" -c "${{ matrix.smoke_import }}"
