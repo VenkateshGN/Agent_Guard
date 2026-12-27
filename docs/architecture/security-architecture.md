@@ -12,7 +12,7 @@ flowchart TD
     end
 
     subgraph EdgeGuards["Layer 1: HTTP Edge (app/core/http_middleware.py & app/main.py)"]
-        HDR["SecurityHeadersMiddleware\nnosniff, DENY, Referrer-Policy,\nCSP, no-store, HSTS (prod only)"]
+        HDR["SecurityHeadersMiddleware\nnosniff, DENY, Referrer-Policy,\nno-store (/api*), HSTS (prod only)\n(CSP set by Nginx: agentguard.conf)"]
         SIZE["RequestBodySizeLimitMiddleware\n1 MiB default (413 before JSON parse)"]
         DOCS["OpenAPI /docs, /redoc, /openapi.json\nDisabled when APP_ENV=production"]
         EXC["Exception Handlers\nStrip raw input; redact loc/msg/detail"]
