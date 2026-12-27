@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.pagination import MAX_PAGE_OFFSET
 from app.core.rate_limit.dependencies import enforce_rate_limit
 from app.core.rate_limit.policies import RateLimitScope
 from app.core.rbac import Permission
@@ -134,6 +135,11 @@ def get_execution(
     db: Session = Depends(get_db),
 ) -> ExecutionResponse:
     """Retrieve the single logical Execution for an owning agent's action."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     result = _get_execution_service().get_execution(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = result.correlation_id
     return result
@@ -152,6 +158,11 @@ def list_execution_attempts(
     db: Session = Depends(get_db),
 ) -> ExecutionAttemptListResponse:
     """List immutable ExecutionAttempt records for an owning agent's action."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     result = _get_execution_service().list_attempts(db, agent=auth.agent, action_id=action_id)
     response.headers["X-Correlation-ID"] = correlation_id
     return result
@@ -165,12 +176,17 @@ def list_execution_attempts(
 def list_executions(
     response: Response,
     limit: int = Query(default=DEFAULT_EXECUTION_LIST_LIMIT, ge=1, le=MAX_EXECUTION_LIST_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     auth: AuthenticatedAgent = Depends(get_authenticated_agent),
     correlation_id: str = Depends(resolve_correlation_id),
     db: Session = Depends(get_db),
 ) -> ExecutionListResponse:
     """List paginated logical Executions owned by the authenticated agent."""
+    enforce_rate_limit(
+        scope=RateLimitScope.AGENT_READ,
+        identity=f"agent:{auth.agent.id}",
+        response=response,
+    )
     result = _get_execution_service().list_executions(
         db,
         agent=auth.agent,

@@ -18,6 +18,7 @@ from app.core.enums import (
     RecoveryAction,
     RecoveryDecisionStatus,
 )
+from app.core.pagination import MAX_PAGE_OFFSET
 from app.core.rate_limit.dependencies import enforce_rate_limit
 from app.core.rate_limit.policies import RateLimitScope
 from app.db.session import get_db
@@ -71,7 +72,7 @@ def get_overview(
 def list_agents(
     response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     search: str | None = Query(default=None, max_length=128),
     status_filter: AgentStatus | None = Query(default=None, alias="status"),
     environment: AgentEnvironment | None = Query(default=None),
@@ -120,7 +121,7 @@ def get_agent_detail(
 def list_actions(
     response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     agent_id: UUID | None = Query(default=None),
     action_type: str | None = Query(default=None, max_length=120),
     status_filter: ActionState | None = Query(default=None, alias="status"),
@@ -175,7 +176,7 @@ def get_action_detail(
 def list_approvals(
     response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     status_filter: ApprovalStatus | None = Query(default=None, alias="status"),
     action_id: UUID | None = Query(default=None),
     created_from: datetime | None = Query(default=None),
@@ -207,7 +208,7 @@ def list_approvals(
 def list_executions(
     response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     status_filter: ExecutionState | None = Query(default=None, alias="status"),
     agent_id: UUID | None = Query(default=None),
     action_id: UUID | None = Query(default=None),
@@ -279,7 +280,7 @@ def get_execution_diagnosis(
 def list_recovery_decisions(
     response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     recovery_action: RecoveryAction | None = Query(default=None),
     status_filter: RecoveryDecisionStatus | None = Query(default=None, alias="status"),
     execution_id: UUID | None = Query(default=None),
@@ -332,7 +333,7 @@ def get_recovery_decision_detail(
 def list_audit_events(
     response: Response,
     limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
     event_type: str | None = Query(default=None, max_length=120),
     actor_type: AuditActorType | None = Query(default=None),
     action_id: UUID | None = Query(default=None),

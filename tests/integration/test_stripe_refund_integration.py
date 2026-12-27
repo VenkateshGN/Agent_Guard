@@ -108,7 +108,7 @@ def _start_fake_stripe_server(
                 state.refunds_by_id[refund_id] = refund
 
             if mode == "hang_after_create":
-                time.sleep(10.0)
+                time.sleep(12.0)
                 return
             self._send_json(200, refund)
 
@@ -273,7 +273,7 @@ def test_isolated_stripe_hang_preserves_unknown_without_duplicate_refund(
     tag = uuid4().hex[:8]
     agent, action = _seed_refund_action(tag)
     try:
-        settings = _stripe_settings(base_url, timeout=3.0)
+        settings = _stripe_settings(base_url, timeout=6.0)
         registry = build_adapter_registry(settings)
         exec_service = ExecutionService(adapter_registry=registry, settings=settings)
 

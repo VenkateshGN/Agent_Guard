@@ -160,9 +160,9 @@ class DistributedRateLimiter:
             )
 
         redis_key = build_redis_key(active_policy.scope, identity_digest)
-        client = self._get_client(settings)
 
         try:
+            client = self._get_client(settings)
             allowed_flag, current_count, ttl_seconds = self._eval_atomic(
                 client,
                 key=redis_key,

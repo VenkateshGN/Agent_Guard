@@ -32,6 +32,8 @@ logger = get_logger(__name__)
 ALLOWED_JWT_ALGORITHMS: frozenset[str] = frozenset({"RS256", "ES256"})
 MAX_JWT_LENGTH = 8192
 MAX_JWKS_KEYS = 32
+MAX_JWKS_RESPONSE_BYTES = 131_072  # 128 KiB bounded JWKS fetch (L-02/M-03).
+_JWKS_STREAM_CHUNK_BYTES = 8192
 _SUBJECT_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._@:|/-]{1,119}$")
 
 
@@ -62,8 +64,49 @@ def _jwk_to_public_key(jwk: dict[str, Any]) -> tuple[str, Any] | None:
     return None
 
 
+def _parse_jwks_response_bounded(response: httpx.Response) -> dict[str, Any]:
+    """Stream and parse a JWKS JSON document enforcing ``MAX_JWKS_RESPONSE_BYTES``."""
+    response.raise_for_status()
+    content_length = response.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_size = int(content_length)
+        except ValueError as exc:
+            raise ValueError("Invalid JWKS Content-Length header.") from exc
+        if declared_size < 0 or declared_size > MAX_JWKS_RESPONSE_BYTES:
+            raise ValueError("JWKS response exceeds maximum allowed size.")
+
+    buffer = bytearray()
+    for chunk in response.iter_bytes(chunk_size=_JWKS_STREAM_CHUNK_BYTES):
+        if not chunk:
+            continue
+        if len(buffer) + len(chunk) > MAX_JWKS_RESPONSE_BYTES:
+            raise ValueError("JWKS response exceeds maximum allowed size.")
+        buffer.extend(chunk)
+
+    try:
+        payload = json.loads(buffer.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Invalid JWKS document format.") from exc
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("keys"), list):
+        raise ValueError("Invalid JWKS document format.")
+
+    keys: dict[str, Any] = {}
+    for entry in payload["keys"][:MAX_JWKS_KEYS]:
+        if not isinstance(entry, dict):
+            continue
+        parsed = _jwk_to_public_key(entry)
+        if parsed is not None:
+            kid, pub_key = parsed
+            keys[kid] = pub_key
+    if not keys:
+        raise ValueError("JWKS document contained no usable RSA/EC signing keys.")
+    return keys
+
+
 class JWKSCache:
-    """Thread-safe, bounded JWKS public-key cache with controlled key-rotation refresh."""
+    """Thread-safe, single-flight, bounded JWKS public-key cache with cooldown enforcement."""
 
     def __init__(
         self,
@@ -82,59 +125,78 @@ class JWKSCache:
         self._lock = threading.Lock()
         self._keys: dict[str, Any] = {}
         self._fetched_at: float = 0.0
+        self._has_attempted_refresh: bool = False
         self._last_refresh_attempt: float = 0.0
+        self._refresh_in_progress: bool = False
+        self._refresh_event: threading.Event | None = None
 
     def _fetch_jwks(self) -> dict[str, Any]:
         if self._http_client is not None:
-            response = self._http_client.get(self._jwks_url, timeout=self._timeout)
-        else:
-            with httpx.Client(follow_redirects=False, timeout=self._timeout) as client:
-                response = client.get(self._jwks_url)
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict) or not isinstance(payload.get("keys"), list):
-            raise ValueError("Invalid JWKS document format.")
-
-        keys: dict[str, Any] = {}
-        for entry in payload["keys"][:MAX_JWKS_KEYS]:
-            if not isinstance(entry, dict):
-                continue
-            parsed = _jwk_to_public_key(entry)
-            if parsed is not None:
-                kid, pub_key = parsed
-                keys[kid] = pub_key
-        if not keys:
-            raise ValueError("JWKS document contained no usable RSA/EC signing keys.")
-        return keys
+            with self._http_client.stream(
+                "GET",
+                self._jwks_url,
+                timeout=self._timeout,
+            ) as response:
+                return _parse_jwks_response_bounded(response)
+        with (
+            httpx.Client(follow_redirects=False, timeout=self._timeout) as client,
+            client.stream("GET", self._jwks_url) as response,
+        ):
+            return _parse_jwks_response_bounded(response)
 
     def get_key(self, kid: str) -> Any | None:
-        """Return the signing key for ``kid``, performing controlled refresh if needed."""
+        """Return the signing key for ``kid`` without holding the state lock during network I/O."""
         now = time.monotonic()
         with self._lock:
             cache_valid = bool(self._keys) and (now - self._fetched_at) < self._ttl
-            if cache_valid and kid in self._keys:
-                return self._keys[kid]
+            cached_key = self._keys.get(kid) if cache_valid else None
+            if cached_key is not None:
+                return cached_key
 
-            can_refresh = (not self._keys) or (
-                (now - self._last_refresh_attempt) >= self._min_refresh
-            )
-            if not can_refresh:
-                return self._keys.get(kid) if cache_valid else None
-
-            self._last_refresh_attempt = now
-            try:
-                refreshed = self._fetch_jwks()
-            except Exception as exc:
-                logger.warning(
-                    "JWKS fetch failed (%s)",
-                    exc.__class__.__name__,
+            if self._refresh_in_progress:
+                wait_event = self._refresh_event
+                is_leader = False
+            else:
+                can_refresh = (not self._has_attempted_refresh) or (
+                    (now - self._last_refresh_attempt) >= self._min_refresh
                 )
-                # Keep still-valid cached keys briefly on transient failure; otherwise fail closed.
+                if not can_refresh:
+                    return None
+                self._refresh_in_progress = True
+                wait_event = threading.Event()
+                self._refresh_event = wait_event
+                is_leader = True
+
+        if not is_leader:
+            if wait_event is not None:
+                wait_event.wait(timeout=self._timeout + 1.0)
+            after_wait = time.monotonic()
+            with self._lock:
+                cache_valid = bool(self._keys) and (after_wait - self._fetched_at) < self._ttl
                 return self._keys.get(kid) if cache_valid else None
 
-            self._keys = refreshed
-            self._fetched_at = now
-            return self._keys.get(kid)
+        refreshed: dict[str, Any] | None = None
+        try:
+            refreshed = self._fetch_jwks()
+        except Exception as exc:
+            logger.warning(
+                "JWKS fetch failed (%s)",
+                exc.__class__.__name__,
+            )
+        finally:
+            completed_at = time.monotonic()
+            with self._lock:
+                self._has_attempted_refresh = True
+                self._last_refresh_attempt = completed_at
+                if refreshed is not None:
+                    self._keys = refreshed
+                    self._fetched_at = completed_at
+                self._refresh_in_progress = False
+                self._refresh_event = None
+                wait_event.set()
+                cache_valid = bool(self._keys) and (completed_at - self._fetched_at) < self._ttl
+                result = self._keys.get(kid) if cache_valid else None
+        return result
 
 
 class OIDCVerifier:

@@ -35,6 +35,7 @@ from app.core.exceptions import (
     ResourceNotFoundError,
 )
 from app.core.logging import get_logger
+from app.core.pagination import validate_page_offset
 from app.db.base import utc_now
 from app.db.models import Agent, Execution, ExecutionAttempt
 from app.modules.audit.repository import AuditRepository
@@ -569,11 +570,7 @@ class ExecutionService:
                 f"limit must be between 1 and {MAX_EXECUTION_LIST_LIMIT}.",
                 code="VALIDATION_ERROR",
             )
-        if isinstance(offset, bool) or offset < 0:
-            raise RequestValidationError(
-                "offset must be greater than or equal to 0.",
-                code="VALIDATION_ERROR",
-            )
+        validate_page_offset(offset)
         rows, total = self._repo.list_executions_for_agent(
             session,
             agent_id=agent.id,

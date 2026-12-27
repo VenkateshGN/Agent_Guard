@@ -70,12 +70,63 @@ def extract_bearer_token_optional(request: Request) -> str | None:
     if len(headers) != 1:
         raise AuthenticationError(_INVALID_REVIEWER_KEY_MESSAGE, code=_INVALID_REVIEWER_KEY_CODE)
     authorization = headers[0]
-    if not authorization or any(ch in authorization for ch in ("\t", "\r", "\n")):
+    if not authorization or any(ord(ch) < 32 or ord(ch) == 127 for ch in authorization):
         raise AuthenticationError(_INVALID_REVIEWER_KEY_MESSAGE, code=_INVALID_REVIEWER_KEY_CODE)
     parts = authorization.split(" ")
     if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
         raise AuthenticationError(_INVALID_REVIEWER_KEY_MESSAGE, code=_INVALID_REVIEWER_KEY_CODE)
+    if _has_disallowed_chars(parts[1]):
+        raise AuthenticationError(_INVALID_REVIEWER_KEY_MESSAGE, code=_INVALID_REVIEWER_KEY_CODE)
     return parts[1]
+
+
+def extract_dual_auth_bearer_token(request: Request, *, mode: str) -> str | None:
+    """Validate dual-auth header combinations and return Bearer token if present.
+
+    Returns ``None`` only when legacy reviewer headers (``X-Reviewer-Key`` /
+    ``X-Reviewer-ID``) are present without an ``Authorization`` header. Missing,
+    ambiguous, duplicate, or malformed headers are throttled via
+    ``check_auth_failure_limit`` before raising ``AuthenticationError``.
+    """
+    has_auth = bool(request.headers.getlist("authorization"))
+    has_legacy_key = bool(request.headers.getlist("x-reviewer-key"))
+    has_legacy_id = bool(request.headers.getlist("x-reviewer-id"))
+    has_reviewer_headers = has_legacy_key or has_legacy_id
+
+    if has_auth and has_legacy_key:
+        check_auth_failure_limit(scope=RateLimitScope.AUTH_FAILURE_REVIEWER, request=request)
+        raise AuthenticationError(
+            "Provide either Bearer authentication or reviewer key headers, not both.",
+            code="AMBIGUOUS_AUTH_HEADERS",
+        )
+    if has_auth and has_legacy_id and mode != "oidc":
+        check_auth_failure_limit(scope=RateLimitScope.AUTH_FAILURE_REVIEWER, request=request)
+        raise AuthenticationError(
+            "Provide either agent Bearer authentication or reviewer authentication, not both.",
+            code="AMBIGUOUS_AUTH_HEADERS",
+        )
+
+    if has_auth:
+        try:
+            token = extract_bearer_token_optional(request)
+        except AuthenticationError:
+            check_auth_failure_limit(scope=RateLimitScope.AUTH_FAILURE_REVIEWER, request=request)
+            raise
+        if token is None:
+            check_auth_failure_limit(scope=RateLimitScope.AUTH_FAILURE_REVIEWER, request=request)
+            raise AuthenticationError(
+                _INVALID_REVIEWER_KEY_MESSAGE, code=_INVALID_REVIEWER_KEY_CODE
+            )
+        return token
+
+    if has_reviewer_headers:
+        return None
+
+    check_auth_failure_limit(scope=RateLimitScope.AUTH_FAILURE_REVIEWER, request=request)
+    raise AuthenticationError(
+        "Authentication credentials are required.",
+        code="AUTHENTICATION_REQUIRED",
+    )
 
 
 def _has_disallowed_chars(value: str) -> bool:
@@ -218,7 +269,8 @@ def get_authenticated_reviewer(request: Request) -> AuthenticatedReviewer:
         except AuthenticationError:
             check_auth_failure_limit(scope=RateLimitScope.AUTH_FAILURE_REVIEWER, request=request)
             raise
-        assert token is not None
+        if token is None:
+            _fail_reviewer_auth(request)
         # No fallback to legacy shared key if JWT validation fails.
         return _authenticate_oidc_bearer(request, token)
     if has_legacy_key or has_legacy_id:

@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.enums import AgentEnvironment, PolicyEffect, RiskLevel
+from app.core.rate_limit.policies import is_financial_action
 from app.modules.policy.evaluator import PolicyEvaluationResult
 from app.modules.risk.models import (
     ReversibilityClass,
@@ -38,9 +39,6 @@ _SENSITIVITY_RATIOS: dict[RiskLevel, Decimal] = {
     RiskLevel.HIGH: Decimal("17") / Decimal("25"),
     RiskLevel.CRITICAL: Decimal("1"),
 }
-
-# Explicit financial action types/prefixes (avoids naive substring checks).
-_FINANCIAL_PREFIXES: tuple[str, ...] = ("payment.", "billing.", "refund.", "payout.", "invoice.")
 
 # Explicit trusted reversibility registry (never trusts caller-provided booleans or 'read' text).
 _REVERSIBILITY_MAP: dict[str, ReversibilityClass] = {
@@ -80,11 +78,6 @@ def _scale(ratio: Decimal, max_score: int) -> int:
     """Scale a [0, 1] ratio into an integer score clamped strictly to [0, max_score]."""
     raw = int((ratio * Decimal(max_score)).quantize(Decimal("1")))
     return max(0, min(max_score, raw))
-
-
-def is_financial_action(action_type: str) -> bool:
-    """Return True only for explicitly defined financial action prefixes."""
-    return action_type.startswith(_FINANCIAL_PREFIXES)
 
 
 def _to_strict_decimal(value: Any) -> Decimal:

@@ -25,6 +25,7 @@ from app.core.exceptions import (
     ResourceNotFoundError,
 )
 from app.core.logging import get_logger
+from app.core.pagination import validate_page_offset
 from app.db.base import utc_now
 from app.db.models.action_request import ActionRequest
 from app.db.models.approval import Approval
@@ -233,11 +234,7 @@ class ApprovalService:
                 f"limit must be between 1 and {MAX_PENDING_LIMIT}.",
                 code="VALIDATION_ERROR",
             )
-        if isinstance(offset, bool) or offset < 0:
-            raise RequestValidationError(
-                "offset must be greater than or equal to 0.",
-                code="VALIDATION_ERROR",
-            )
+        validate_page_offset(offset)
 
         now = utc_now()
         rows, total = self._approval_repo.list_pending_approvals(

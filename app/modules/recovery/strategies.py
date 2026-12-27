@@ -7,19 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.enums import PolicyEffect, RiskLevel
+from app.core.rate_limit.policies import FINANCIAL_ACTION_NAMESPACES, is_financial_action
 from app.db.models.audit_event import AuditEvent
 from app.modules.recovery.schemas import PolicyAuthorizationStatus
-
-# Exact normalized financial action namespaces (never substring matched).
-FINANCIAL_ACTION_NAMESPACES: frozenset[str] = frozenset(
-    {
-        "payment",
-        "billing",
-        "refund",
-        "payout",
-        "invoice",
-    }
-)
 
 _SUPPORTED_SNAPSHOT_VERSION = 1
 _RECONCILIATION_OUTCOME_EVENTS = frozenset(
@@ -31,18 +21,10 @@ _RECONCILIATION_OUTCOME_EVENTS = frozenset(
     }
 )
 
-
-def is_financial_action(action_type: str | None) -> bool:
-    """Return True only if ``action_type`` belongs to an exact financial namespace."""
-    if not isinstance(action_type, str):
-        return False
-    normalized = action_type.strip().lower()
-    if "." not in normalized:
-        return False
-    namespace, remainder = normalized.split(".", 1)
-    if not namespace or not remainder:
-        return False
-    return namespace in FINANCIAL_ACTION_NAMESPACES
+__all__ = [
+    "FINANCIAL_ACTION_NAMESPACES",
+    "is_financial_action",
+]
 
 
 @dataclass(frozen=True, slots=True)

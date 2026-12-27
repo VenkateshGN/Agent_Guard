@@ -62,9 +62,11 @@ class Settings(BaseSettings):
     rate_limit_auth_failure_limit: int = Field(default=20, ge=1, le=10_000)
     rate_limit_auth_failure_window_seconds: int = Field(default=300, ge=1, le=86_400)
     rate_limit_default_submit_fail_mode: Literal["open", "closed"] = "open"
+    rate_limit_auth_failure_agent_fail_mode: Literal["open", "closed"] | None = None
 
     # Gateway security & payload bounds (required pepper; no secret hardcoded in source)
     api_key_pepper: SecretStr
+    max_request_body_bytes: int = Field(default=1_048_576, ge=1_024, le=10_485_760)
     action_payload_max_bytes: int = Field(default=65_536, ge=1_024, le=1_048_576)
     action_context_max_bytes: int = Field(default=16_384, ge=512, le=262_144)
 
@@ -321,7 +323,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_edge_settings(self) -> "Settings":
-        """Enforce safe CORS, metrics auth, and OTel/proxy configuration."""
+        """Enforce safe CORS, rate limiting, metrics auth, and OTel/proxy configuration."""
+        if self.app_env == "production":
+            if not self.rate_limit_enabled:
+                raise ValueError("RATE_LIMIT_ENABLED must be true in production.")
+            if self.rate_limit_auth_failure_agent_fail_mode == "open":
+                raise ValueError(
+                    "RATE_LIMIT_AUTH_FAILURE_AGENT_FAIL_MODE cannot be 'open' in production."
+                )
         if self.cors_allow_credentials and "*" in self.cors_allowed_origins:
             raise ValueError(
                 "CORS wildcard '*' cannot be combined with CORS_ALLOW_CREDENTIALS=true."
