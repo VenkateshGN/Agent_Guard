@@ -19,6 +19,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.metrics import DEPENDENCY_HEALTH, record_http_request, render_metrics
 from app.core.rate_limit.exceptions import RateLimitExceededError
 from app.core.rate_limit.redis_client import get_redis_client, reset_redis_client
+from app.core.redaction import redact_string
 from app.core.telemetry import (
     configure_telemetry,
     extract_trace_context,
@@ -98,12 +99,12 @@ def _register_exception_handlers(application: FastAPI) -> None:
         exc: FastAPIRequestValidationError,
     ) -> JSONResponse:
         correlation_id = _request_correlation_id(request)
-        # Strip raw `input` values so secrets/payloads are never echoed back in error responses.
+        # Strip raw `input` values and redact `loc`/`msg` so secrets are never echoed back.
         sanitized_errors = [
             {
-                "loc": [str(part) for part in err.get("loc", ())],
+                "loc": [redact_string(str(part)) for part in err.get("loc", ())],
                 "type": err.get("type", "value_error"),
-                "msg": err.get("msg", "Invalid value."),
+                "msg": redact_string(str(err.get("msg", "Invalid value."))),
             }
             for err in exc.errors()
         ]
@@ -126,7 +127,9 @@ def _register_exception_handlers(application: FastAPI) -> None:
         exc: StarletteHTTPException,
     ) -> JSONResponse:
         correlation_id = _request_correlation_id(request)
-        safe_message = exc.detail if isinstance(exc.detail, str) else "Request failed."
+        safe_message = (
+            redact_string(exc.detail) if isinstance(exc.detail, str) else "Request failed."
+        )
         error = AgentGuardError(
             message=safe_message,
             code=_http_error_code(exc.status_code),

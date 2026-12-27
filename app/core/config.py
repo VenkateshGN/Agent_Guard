@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.url_security import validate_outbound_url
+
 AppEnv = Literal["development", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 ReviewerAuthMode = Literal["legacy_shared_key", "hybrid", "oidc"]
@@ -41,7 +43,7 @@ class Settings(BaseSettings):
     database_echo: bool = False
 
     # Redis (distributed rate limiting; supports redis:// and TLS rediss://)
-    redis_url: str = "redis://localhost:6379/0"
+    redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
     redis_password: SecretStr | None = None
     redis_max_connections: int = Field(default=20, ge=1, le=200)
     redis_connect_timeout_seconds: float = Field(default=2.0, ge=0.1, le=30.0)
@@ -144,6 +146,10 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_service_name: str = "agentguard"
     otel_exporter_otlp_endpoint: str | None = None
+    # Explicit opt-in allowing plaintext HTTP OTLP export in staging/production strictly for
+    # trusted internal Docker / in-cluster telemetry collectors. NEVER affects OIDC or Stripe.
+    otel_allow_insecure_http: bool = False
+    otel_exporter_timeout_seconds: float = Field(default=10.0, ge=0.5, le=60.0)
     otel_sample_ratio: float = Field(default=0.1, ge=0.0, le=1.0)
     otel_console_exporter: bool = False
     metrics_enabled: bool = False
@@ -231,14 +237,12 @@ class Settings(BaseSettings):
         for name, raw in url_fields.items():
             if raw is None:
                 continue
-            cleaned = raw.strip()
-            if not cleaned:
-                raise ValueError(f"{name} must not be blank.")
-            if cleaned.startswith("https://"):
-                continue
-            if allow_http and cleaned.startswith("http://"):
-                continue
-            raise ValueError(f"{name} must use https:// in {self.app_env} environments.")
+            validate_outbound_url(
+                raw,
+                name=name,
+                allow_http=allow_http,
+                allow_query=False,
+            )
 
         any_oidc_set = any(
             val is not None and val.strip()
@@ -284,12 +288,12 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "STRIPE_TEST_API_KEY is required when STRIPE_REFUND_ADAPTER_ENABLED=true."
                 )
-            base = self.stripe_api_base_url.strip()
-            allow_http = self.app_env in ("development", "test")
-            if not base.startswith("https://") and not (allow_http and base.startswith("http://")):
-                raise ValueError(
-                    f"STRIPE_API_BASE_URL must use https:// in {self.app_env} environments."
-                )
+            validate_outbound_url(
+                self.stripe_api_base_url,
+                name="STRIPE_API_BASE_URL",
+                allow_http=self.app_env in ("development", "test"),
+                allow_query=False,
+            )
         return self
 
     @model_validator(mode="after")
@@ -350,6 +354,16 @@ class Settings(BaseSettings):
             )
         if self.otel_console_exporter and self.app_env == "production":
             raise ValueError("OTEL_CONSOLE_EXPORTER must be disabled in production.")
+        if self.otel_exporter_otlp_endpoint is not None:
+            allow_otlp_http = (
+                self.app_env in ("development", "test") or self.otel_allow_insecure_http
+            )
+            validate_outbound_url(
+                self.otel_exporter_otlp_endpoint,
+                name="OTEL_EXPORTER_OTLP_ENDPOINT",
+                allow_http=allow_otlp_http,
+                allow_query=False,
+            )
         if self.trusted_proxy_cidrs:
             import ipaddress
 
@@ -386,12 +400,12 @@ class Settings(BaseSettings):
 
     @field_validator("redis_url")
     @classmethod
-    def validate_redis_url(cls, value: str) -> str:
+    def validate_redis_url(cls, value: SecretStr) -> SecretStr:
         """Allow only redis:// or TLS rediss:// connection schemes."""
-        cleaned = value.strip()
+        cleaned = value.get_secret_value().strip()
         if not cleaned.startswith(("redis://", "rediss://")):
             raise ValueError("REDIS_URL must start with 'redis://' or 'rediss://'.")
-        return cleaned
+        return SecretStr(cleaned)
 
     @field_validator("rate_limit_key_secret")
     @classmethod

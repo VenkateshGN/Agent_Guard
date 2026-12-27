@@ -129,7 +129,10 @@ def _build_exporter(settings: Settings) -> SpanExporter | None:
     if settings.otel_exporter_otlp_endpoint:
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-        return OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_endpoint)
+        return OTLPSpanExporter(
+            endpoint=settings.otel_exporter_otlp_endpoint,
+            timeout=settings.otel_exporter_timeout_seconds,
+        )
     return None
 
 

@@ -7,36 +7,27 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.exceptions import RequestValidationError
+from app.core.redaction import REDACTED, SECRET_REDACTION_PATTERNS, redact_string
 from app.modules.safety.secrets import _CREDENTIAL_VALUE_PATTERNS
 
 DEFAULT_PAGE_LIMIT = 20
 MAX_PAGE_LIMIT = 100
 MAX_REASON_LENGTH = 500
-REDACTED_PLACEHOLDER = "[REDACTED]"
+REDACTED_PLACEHOLDER = REDACTED
 
 _SAFE_EXTERNAL_REF_PATTERN = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 _SAFE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _CONTROL_CHARS_PATTERN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]+")
 
 # Inline credential, token, and idempotency-key patterns for free-text reason sanitization.
-# Reuses AgentGuard's safety secret patterns (excluding anchored-only Bearer/Basic entries,
-# which are replaced below by inline variants that match inside full sentences).
+# Reuses centralized core redaction patterns plus safety secret patterns (excluding
+# anchored-only Bearer/Basic entries, which are covered by inline variants in core).
 _INLINE_REASON_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    *SECRET_REDACTION_PATTERNS,
     *(
         pattern
         for name, pattern in _CREDENTIAL_VALUE_PATTERNS
         if name not in ("bearer_credential", "basic_credential")
-    ),
-    re.compile(r"\bbearer\s+\S{8,}", re.IGNORECASE),
-    re.compile(r"\bbasic\s+[A-Za-z0-9+/=]{8,}", re.IGNORECASE),
-    re.compile(r"\bag_exec_[0-9a-f]{16,}\b", re.IGNORECASE),
-    re.compile(
-        r"\b(api[_-]?key|reviewer[_-]?key|x-reviewer-key|authorization|password|passwd|"
-        r"secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|"
-        r"claim[_-]?token|idempotency[_-]?key|pepper|credential|token)"
-        r"(\s*[:=]\s*)"
-        r"(?:\"[^\"]*\"|'[^']*'|[^\s,;)\]]+)",
-        re.IGNORECASE,
     ),
 )
 
@@ -169,7 +160,9 @@ def sanitize_audit_event_data(raw: Any) -> dict[str, Any]:
                 for item in value[:20]
                 if isinstance(item, dict)
                 and isinstance(item.get("field_name"), str)
+                and _SAFE_TOKEN_PATTERN.fullmatch(item["field_name"])
                 and isinstance(item.get("reason_code"), str)
+                and _SAFE_TOKEN_PATTERN.fullmatch(item["reason_code"])
             ]
             clean[key] = safe_disc
             continue
@@ -180,10 +173,8 @@ def sanitize_audit_event_data(raw: Any) -> dict[str, Any]:
                 if isinstance(item, str) and _SAFE_TOKEN_PATTERN.fullmatch(item)
             ]
             continue
-        if (
-            isinstance(value, (bool, int, float))
-            or value is None
-            or (isinstance(value, str) and len(value) <= 128)
-        ):
+        if isinstance(value, (bool, int, float)) or value is None:
             clean[key] = value
+        elif isinstance(value, str) and len(value) <= 128:
+            clean[key] = redact_string(value)[:128]
     return clean

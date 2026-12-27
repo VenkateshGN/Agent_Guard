@@ -17,6 +17,7 @@ Security & distributed-systems invariants:
 
 from __future__ import annotations
 
+import json
 import re
 from decimal import Decimal
 from typing import Any, Literal
@@ -24,6 +25,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.core.url_security import validate_outbound_url
 from app.modules.execution.adapters.base import (
     AdapterCapabilities,
     AdapterOutcome,
@@ -41,6 +43,8 @@ STRIPE_ADAPTER_NAME = "stripe-refund-test"
 SUPPORTED_ACTION_TYPE = "payment.refund"
 DEFAULT_STRIPE_API_BASE_URL = "https://api.stripe.com"
 DEFAULT_MAX_REFUND_AMOUNT_MINOR = 1_000_000
+MAX_STRIPE_RESPONSE_BYTES = 262_144  # 256 KiB bounded Stripe response read (L-02).
+_STRIPE_STREAM_CHUNK_BYTES = 8192
 
 _TEST_KEY_PREFIXES = ("sk_test_", "rk_test_")
 _LIVE_KEY_PREFIXES = ("sk_live_", "rk_live_")
@@ -135,12 +139,37 @@ class StripeRefundPayload(BaseModel):
         return self
 
 
-def _parse_refund_object(response: httpx.Response) -> dict[str, Any] | None:
+def _read_bounded_json(response: httpx.Response) -> tuple[bool, Any]:
+    """Stream and parse a Stripe JSON response enforcing ``MAX_STRIPE_RESPONSE_BYTES``."""
+    content_length = response.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_size = int(content_length)
+        except ValueError:
+            return False, None
+        if declared_size < 0 or declared_size > MAX_STRIPE_RESPONSE_BYTES:
+            return False, None
+
+    buffer = bytearray()
     try:
-        body = response.json()
-    except ValueError:
-        return None
-    if not isinstance(body, dict):
+        for chunk in response.iter_bytes(chunk_size=_STRIPE_STREAM_CHUNK_BYTES):
+            if not chunk:
+                continue
+            if len(buffer) + len(chunk) > MAX_STRIPE_RESPONSE_BYTES:
+                return False, None
+            buffer.extend(chunk)
+    except httpx.HTTPError:
+        return False, None
+
+    try:
+        return True, json.loads(buffer.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return True, None
+
+
+def _parse_refund_object(response: httpx.Response) -> dict[str, Any] | None:
+    ok, body = _read_bounded_json(response)
+    if not ok or not isinstance(body, dict):
         return None
     refund_id = body.get("id")
     status = body.get("status")
@@ -155,11 +184,8 @@ def _parse_refund_object(response: httpx.Response) -> dict[str, Any] | None:
 
 
 def _is_valid_stripe_error_body(response: httpx.Response) -> tuple[bool, str]:
-    try:
-        body = response.json()
-    except ValueError:
-        return False, "StripeHttpError"
-    if not isinstance(body, dict):
+    ok, body = _read_bounded_json(response)
+    if not ok or not isinstance(body, dict):
         return False, "StripeHttpError"
     err = body.get("error")
     if not isinstance(err, dict):
@@ -201,12 +227,16 @@ class StripeRefundTestAdapter:
         request_timeout_seconds: float = 10.0,
         max_refund_amount_minor: int = DEFAULT_MAX_REFUND_AMOUNT_MINOR,
         transport: httpx.BaseTransport | None = None,
+        allow_http: bool = True,
     ) -> None:
         self._api_key = validate_stripe_test_api_key(api_key)
-        cleaned_base = api_base_url.strip().rstrip("/")
-        if not cleaned_base or not cleaned_base.startswith(("https://", "http://")):
-            raise ValueError("Invalid Stripe API base URL.")
-        self._api_base_url = cleaned_base
+        self._api_base_url = validate_outbound_url(
+            api_base_url,
+            name="STRIPE_API_BASE_URL",
+            allow_http=allow_http,
+            allow_query=False,
+            strip_trailing_slash=True,
+        )
         self._max_amount = max_refund_amount_minor
         self._timeout = httpx.Timeout(
             timeout=request_timeout_seconds,
@@ -288,13 +318,24 @@ class StripeRefundTestAdapter:
             form_data["metadata[agentguard_order_id]"] = payload.order_id
 
         url = f"{self._api_base_url}/v1/refunds"
+        refund: dict[str, Any] | None = None
+        valid_err = False
+        safe_type = "StripeHttpError"
         try:
-            with self._build_client(timeout_override=command.timeout_seconds) as client:
-                response = client.post(
+            with (
+                self._build_client(timeout_override=command.timeout_seconds) as client,
+                client.stream(
+                    "POST",
                     url,
                     data=form_data,
                     headers=self._auth_headers(idempotency_key=command.idempotency_key),
-                )
+                ) as response,
+            ):
+                status_code = response.status_code
+                if status_code in (200, 201):
+                    refund = _parse_refund_object(response)
+                elif status_code in (400, 401, 402, 403, 404):
+                    valid_err, safe_type = _is_valid_stripe_error_body(response)
         except httpx.TimeoutException:
             return AdapterResult(
                 outcome=AdapterOutcome.TIMEOUT,
@@ -308,9 +349,7 @@ class StripeRefundTestAdapter:
                 error_message="Stripe connection error during refund request; outcome is UNKNOWN.",
             )
 
-        status_code = response.status_code
         if status_code in (200, 201):
-            refund = _parse_refund_object(response)
             if refund is None:
                 return AdapterResult(
                     outcome=AdapterOutcome.UNKNOWN,
@@ -368,16 +407,14 @@ class StripeRefundTestAdapter:
                 response_metadata={"http_status": status_code},
             )
 
-        # Definitive pre-execution Stripe 4xx rejection with valid Stripe error envelope.
-        if status_code in (400, 401, 402, 403, 404):
-            valid_err, safe_type = _is_valid_stripe_error_body(response)
-            if valid_err:
-                return AdapterResult(
-                    outcome=AdapterOutcome.FAILED,
-                    error_type=safe_type,
-                    error_message="Stripe rejected the refund request without creating a refund.",
-                    response_metadata={"http_status": status_code},
-                )
+        # Definitive pre-execution Stripe 4xx rejection with valid bounded Stripe error envelope.
+        if status_code in (400, 401, 402, 403, 404) and valid_err:
+            return AdapterResult(
+                outcome=AdapterOutcome.FAILED,
+                error_type=safe_type,
+                error_message="Stripe rejected the refund request without creating a refund.",
+                response_metadata={"http_status": status_code},
+            )
 
         return AdapterResult(
             outcome=AdapterOutcome.UNKNOWN,
@@ -397,16 +434,18 @@ class StripeRefundTestAdapter:
             return "invalid_id", None
         url = f"{self._api_base_url}/v1/refunds/{refund_id}"
         try:
-            with self._build_client(timeout_override=timeout_override) as client:
-                response = client.get(url, headers=self._auth_headers())
+            with (
+                self._build_client(timeout_override=timeout_override) as client,
+                client.stream("GET", url, headers=self._auth_headers()) as response,
+            ):
+                if response.status_code == 404:
+                    return "not_found", None
+                if response.status_code != 200:
+                    return "unavailable", None
+                refund = _parse_refund_object(response)
         except (httpx.TimeoutException, httpx.RequestError):
             return "unavailable", None
 
-        if response.status_code == 404:
-            return "not_found", None
-        if response.status_code != 200:
-            return "unavailable", None
-        refund = _parse_refund_object(response)
         if refund is None:
             return "malformed", None
         return "found", refund
@@ -534,6 +573,26 @@ class StripeRefundTestAdapter:
                     VerificationDiscrepancy(
                         field_name="order_id",
                         reason_code=VerificationReasonCode.ORDER_ID_MISMATCH,
+                    )
+                )
+
+        if "payment_intent_id" in expected:
+            checked.append("payment_intent_id")
+            if refund.get("payment_intent") != expected["payment_intent_id"]:
+                discrepancies.append(
+                    VerificationDiscrepancy(
+                        field_name="payment_intent_id",
+                        reason_code=VerificationReasonCode.TARGET_MISMATCH,
+                    )
+                )
+
+        if "charge_id" in expected:
+            checked.append("charge_id")
+            if refund.get("charge") != expected["charge_id"]:
+                discrepancies.append(
+                    VerificationDiscrepancy(
+                        field_name="charge_id",
+                        reason_code=VerificationReasonCode.TARGET_MISMATCH,
                     )
                 )
 

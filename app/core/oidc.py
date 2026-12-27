@@ -20,16 +20,21 @@ from typing import Any
 
 import httpx
 import jwt
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AgentGuardError, AuthenticationError, AuthorizationError
 from app.core.logging import get_logger
 from app.core.rbac import ReviewerRole, parse_roles
+from app.core.url_security import validate_outbound_url
 
 logger = get_logger(__name__)
 
 ALLOWED_JWT_ALGORITHMS: frozenset[str] = frozenset({"RS256", "ES256"})
+ALLOWED_JWT_TYPES: frozenset[str] = frozenset({"JWT", "at+jwt"})
+_JWK_KTY_FOR_ALG: dict[str, str] = {"RS256": "RSA", "ES256": "EC"}
+MIN_RSA_KEY_BITS = 2048
 MAX_JWT_LENGTH = 8192
 MAX_JWKS_KEYS = 32
 MAX_JWKS_RESPONSE_BYTES = 131_072  # 128 KiB bounded JWKS fetch (L-02/M-03).
@@ -46,7 +51,7 @@ class VerifiedOIDCPrincipal:
 
 
 def _jwk_to_public_key(jwk: dict[str, Any]) -> tuple[str, Any] | None:
-    """Convert an RSA or EC JWK dictionary into a cryptography public key object."""
+    """Convert a validated RSA (>= 2048-bit) or EC (P-256) JWK into a public key object."""
     kty = jwk.get("kty")
     use = jwk.get("use")
     if use is not None and use != "sig":
@@ -54,11 +59,25 @@ def _jwk_to_public_key(jwk: dict[str, Any]) -> tuple[str, Any] | None:
     kid = jwk.get("kid")
     if not isinstance(kid, str) or not kid.strip() or len(kid) > 128:
         return None
+    jwk_alg = jwk.get("alg")
+    if jwk_alg is not None:
+        if not isinstance(jwk_alg, str) or jwk_alg not in ALLOWED_JWT_ALGORITHMS:
+            return None
+        if _JWK_KTY_FOR_ALG.get(jwk_alg) != kty:
+            return None
     try:
         if kty == "RSA":
-            return kid, RSAAlgorithm.from_jwk(json.dumps(jwk))
+            pub_key = RSAAlgorithm.from_jwk(json.dumps(jwk))
+            if not isinstance(pub_key, rsa.RSAPublicKey) or pub_key.key_size < MIN_RSA_KEY_BITS:
+                return None
+            return kid, pub_key
         if kty == "EC":
-            return kid, ECAlgorithm.from_jwk(json.dumps(jwk))
+            pub_key = ECAlgorithm.from_jwk(json.dumps(jwk))
+            if not isinstance(pub_key, ec.EllipticCurvePublicKey) or not isinstance(
+                pub_key.curve, ec.SECP256R1
+            ):
+                return None
+            return kid, pub_key
     except Exception:
         return None
     return None
@@ -116,8 +135,14 @@ class JWKSCache:
         min_refresh_interval_seconds: int = 30,
         timeout_seconds: float = 5.0,
         http_client: httpx.Client | None = None,
+        allow_http: bool = True,
     ) -> None:
-        self._jwks_url = jwks_url
+        self._jwks_url = validate_outbound_url(
+            jwks_url,
+            name="oidc_jwks_url",
+            allow_http=allow_http,
+            allow_query=False,
+        )
         self._ttl = ttl_seconds
         self._min_refresh = min_refresh_interval_seconds
         self._timeout = timeout_seconds
@@ -139,7 +164,7 @@ class JWKSCache:
             ) as response:
                 return _parse_jwks_response_bounded(response)
         with (
-            httpx.Client(follow_redirects=False, timeout=self._timeout) as client,
+            httpx.Client(verify=True, follow_redirects=False, timeout=self._timeout) as client,
             client.stream("GET", self._jwks_url) as response,
         ):
             return _parse_jwks_response_bounded(response)
@@ -232,6 +257,7 @@ class OIDCVerifier:
                     ttl_seconds=settings.oidc_jwks_cache_ttl_seconds,
                     min_refresh_interval_seconds=settings.oidc_jwks_min_refresh_interval_seconds,
                     timeout_seconds=settings.oidc_jwks_timeout_seconds,
+                    allow_http=settings.app_env in ("development", "test"),
                 )
                 self._cache_url = settings.oidc_jwks_url
             return self._jwks_cache
@@ -268,6 +294,10 @@ class OIDCVerifier:
             header = jwt.get_unverified_header(token)
         except jwt.InvalidTokenError as exc:
             raise AuthenticationError("Invalid or malformed token.", code="INVALID_TOKEN") from exc
+
+        typ = header.get("typ")
+        if typ is not None and (not isinstance(typ, str) or typ not in ALLOWED_JWT_TYPES):
+            raise AuthenticationError("Unsupported token type.", code="INVALID_TOKEN")
 
         alg = header.get("alg")
         if not isinstance(alg, str) or alg not in allowed_algs:

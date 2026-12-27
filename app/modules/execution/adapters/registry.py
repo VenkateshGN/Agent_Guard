@@ -68,6 +68,7 @@ def build_adapter_registry(settings) -> AdapterRegistry:
             read_timeout_seconds=settings.stripe_read_timeout_seconds,
             request_timeout_seconds=settings.stripe_request_timeout_seconds,
             max_refund_amount_minor=settings.stripe_max_refund_amount_minor,
+            allow_http=allow_mock,
         )
         if allow_mock:
             # Exclude payment.refund from mock so Stripe failures NEVER silently fall back to mock.

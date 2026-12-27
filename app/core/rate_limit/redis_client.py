@@ -25,7 +25,7 @@ def _redis_cache_key(settings: Settings) -> _CacheKey:
     else:
         password_fingerprint = "none"
     return (
-        settings.redis_url,
+        settings.redis_url.get_secret_value(),
         password_fingerprint,
         settings.redis_max_connections,
         settings.redis_connect_timeout_seconds,
@@ -48,7 +48,7 @@ def build_redis_client(settings: Settings) -> redis.Redis:
     }
     if password is not None:
         kwargs["password"] = password
-    return redis.Redis.from_url(settings.redis_url, **kwargs)
+    return redis.Redis.from_url(settings.redis_url.get_secret_value(), **kwargs)
 
 
 def get_redis_client(settings: Settings) -> redis.Redis:

@@ -102,6 +102,8 @@ def _start_fake_stripe_server(
                     "status": "succeeded",
                     "amount": amount,
                     "currency": "usd",
+                    "payment_intent": body.get("payment_intent", [None])[0],
+                    "charge": body.get("charge", [None])[0],
                     "metadata": {"agentguard_order_id": order_id},
                 }
                 state.refunds_by_idem[idem_key] = refund

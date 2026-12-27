@@ -173,10 +173,17 @@ def test_expected_state_builder_contracts() -> None:
     )
     incomplete = build_expected_state(
         action_type="payment.refund",
-        requested_payload={"order_id": "   ", "amount": True, "currency": "usd"},
+        requested_payload={"order_id": "   ", "amount": True, "currency": "us"},
     )
     assert incomplete.status is ExpectedStateStatus.INCOMPLETE
     assert incomplete.missing_or_invalid_fields == ("amount", "currency", "order_id")
+
+    normalized_currency = build_expected_state(
+        action_type="payment.refund",
+        requested_payload={"order_id": "ord-1", "amount": 500, "currency": " usd "},
+    )
+    assert normalized_currency.status is ExpectedStateStatus.READY
+    assert normalized_currency.expected_state["currency"] == "USD"
 
 
 def test_validate_verification_result_strict_allowlist_and_duplicates() -> None:

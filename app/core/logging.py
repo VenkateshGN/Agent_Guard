@@ -74,7 +74,21 @@ class JsonLogFormatter(logging.Formatter):
                 payload["extra"] = extras
         if record.exc_info:
             payload["exception"] = redact_string(self.formatException(record.exc_info))
+        elif record.exc_text:
+            payload["exception"] = redact_string(record.exc_text)
+        if record.stack_info:
+            payload["stack"] = redact_string(self.formatStack(record.stack_info))
         return json.dumps(payload, default=str)
+
+
+class RedactingTextFormatter(logging.Formatter):
+    """Plain-text formatter for development/test that redacts tracebacks and stack info."""
+
+    def formatException(self, ei: Any) -> str:  # noqa: N802 — logging.Formatter override
+        return redact_string(super().formatException(ei))
+
+    def formatStack(self, stack_info: str) -> str:  # noqa: N802 — logging.Formatter override
+        return redact_string(super().formatStack(stack_info))
 
 
 def configure_logging(
@@ -97,7 +111,7 @@ def configure_logging(
         handler.setFormatter(JsonLogFormatter())
     else:
         handler.setFormatter(
-            logging.Formatter(
+            RedactingTextFormatter(
                 fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
                 datefmt="%Y-%m-%dT%H:%M:%S%z",
             )
