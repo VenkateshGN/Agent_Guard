@@ -30,6 +30,16 @@ AgentGuard independently evaluates AI agent actions before execution, verifies a
 
 See [docs/week8-end-to-end-demo-guide.md](docs/week8-end-to-end-demo-guide.md) for the complete Windows PowerShell end-to-end demo walkthrough.
 
+### Architecture Diagrams & Deep Dives
+
+See [docs/architecture/README.md](docs/architecture/README.md) for the full architecture index and implementation honesty matrix:
+
+- [System Architecture](docs/architecture/system-architecture.md) — high-level components, trust boundaries, and sync vs. async flows
+- [Action Lifecycle](docs/architecture/action-lifecycle.md) — sequence diagram covering happy path and ambiguous timeout/reconciliation
+- [Execution & Recovery State Machines](docs/architecture/execution-and-recovery.md) — `ExecutionState`, `ExecutionAttemptStatus`, `RecoveryDecisionStatus`, and `BackgroundJobStatus`
+- [Security Architecture](docs/architecture/security-architecture.md) — auth, OIDC/JWKS, RBAC, rate limiting, URL validation, and secret redaction
+- [Deployment Architecture](docs/architecture/deployment-architecture.md) — `docker-compose.prod.yml` and Nginx production topology
+
 ## Local Setup (Windows PowerShell)
 
 ### 1. Backend & Infrastructure
