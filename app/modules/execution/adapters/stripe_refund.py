@@ -365,6 +365,42 @@ class StripeRefundTestAdapter:
                 "currency": refund.get("currency"),
             }
             if refund_status == "succeeded":
+                # Stripe POST /v1/refunds does not accept a currency parameter (it derives
+                # currency from the PaymentIntent/Charge). Verify returned amount, currency,
+                # and target identifier before reporting SUCCEEDED; any mismatch after a
+                # committed refund MUST remain UNKNOWN (never FAILED) for reconciliation.
+                mismatch_fields: list[str] = []
+                actual_amount = _normalize_minor_amount(refund.get("amount"))
+                if actual_amount != str(payload.amount):
+                    mismatch_fields.append("amount")
+                if payload.currency is not None:
+                    raw_curr = refund.get("currency")
+                    actual_curr = raw_curr.upper() if isinstance(raw_curr, str) else None
+                    if actual_curr != payload.currency:
+                        mismatch_fields.append("currency")
+                if (
+                    payload.payment_intent_id is not None
+                    and refund.get("payment_intent") != payload.payment_intent_id
+                ):
+                    mismatch_fields.append("payment_intent_id")
+                if payload.charge_id is not None and refund.get("charge") != payload.charge_id:
+                    mismatch_fields.append("charge_id")
+                if mismatch_fields:
+                    return AdapterResult(
+                        outcome=AdapterOutcome.UNKNOWN,
+                        external_reference=refund_id,
+                        result_summary=summary,
+                        error_type="StripeResponseMismatch",
+                        error_message=(
+                            "Stripe refund response did not match requested parameters; "
+                            "outcome is UNKNOWN pending reconciliation and verification."
+                        ),
+                        response_metadata={
+                            "http_status": status_code,
+                            "stripe_status": refund_status,
+                            "mismatch_fields": mismatch_fields,
+                        },
+                    )
                 return AdapterResult(
                     outcome=AdapterOutcome.SUCCEEDED,
                     external_reference=refund_id,

@@ -41,6 +41,15 @@ _service_name = "AgentGuard"
 _app_env = "development"
 
 
+def _safe_json_default(obj: Any) -> Any:
+    """Serialize non-JSON-native objects safely with secret redaction."""
+    if isinstance(obj, bytes):
+        return redact_string(obj.decode("utf-8", errors="replace"))
+    if isinstance(obj, (set, frozenset)):
+        return [redact_value(item) for item in obj]
+    return redact_string(str(obj))
+
+
 class JsonLogFormatter(logging.Formatter):
     """Render log records as single-line redacted JSON with correlation and trace IDs."""
 
@@ -78,7 +87,7 @@ class JsonLogFormatter(logging.Formatter):
             payload["exception"] = redact_string(record.exc_text)
         if record.stack_info:
             payload["stack"] = redact_string(self.formatStack(record.stack_info))
-        return json.dumps(payload, default=str)
+        return json.dumps(payload, default=_safe_json_default)
 
 
 class RedactingTextFormatter(logging.Formatter):

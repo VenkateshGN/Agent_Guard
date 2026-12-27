@@ -62,7 +62,7 @@ sequenceDiagram
         Note over Diag,DB: 9–10. Diagnosis & Recovery Decision (Read-only then Governed)
         API->>Diag: GET /api/v1/executions/{id}/diagnosis
         Diag-->>API: POTENTIALLY_EXECUTED / NETWORK_TIMEOUT (never auto-retries)
-        API->>Diag: POST /api/v1/recovery-decisions
+        API->>Diag: POST /api/v1/executions/{execution_id}/recovery-decisions
         Diag->>DB: RecoveryDecision (RECONCILE or ESCALATE; never blind RETRY)
         Note over Wrk,Prov: 11. Asynchronous Reconciliation
         Wrk->>DB: Claim UNKNOWN_EXECUTION_RECONCILIATION job (SKIP LOCKED)

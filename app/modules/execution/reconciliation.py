@@ -129,11 +129,16 @@ class ReconciliationService:
         Lock order preserved: ActionRequest -> Execution -> ExecutionAttempt -> RecoveryDecision.
         - SUCCEEDED / FAILED: mark linked APPROVED RETRY decision EXECUTED.
         - ESCALATED: cancel linked APPROVED RETRY decision with audited reason.
-        - ABSENT / INDETERMINATE: keep APPROVED unchanged (do not fabricate terminal states).
+        - ABSENT (authoritative): cancel linked APPROVED RETRY decision with reason
+          RECONCILE_ABSENT so the decision cannot be executed again and no longer blocks
+          a fresh recovery decision (one-attempt-per-decision immutability).
+        - INDETERMINATE: keep APPROVED unchanged (non-authoritative; do not fabricate
+          terminal states).
         """
         if not escalated and outcome not in (
             ReconciliationOutcome.SUCCEEDED,
             ReconciliationOutcome.FAILED,
+            ReconciliationOutcome.ABSENT,
         ):
             return
 
@@ -176,6 +181,16 @@ class ReconciliationService:
             decision.updated_at = ts
             event_type = "recovery.decision_cancelled"
             description = "Linked RETRY decision cancelled after reconciliation escalated."
+        elif outcome is ReconciliationOutcome.ABSENT:
+            reason_code = "RECONCILE_ABSENT"
+            decision.status = RecoveryDecisionStatus.CANCELLED.value
+            decision.decided_by = _RECONCILE_ACTOR_ID
+            decision.decided_at = ts
+            decision.updated_at = ts
+            event_type = "recovery.decision_cancelled"
+            description = (
+                "Linked RETRY decision cancelled after authoritative ABSENT reconciliation."
+            )
         else:
             reason_code = (
                 "RECONCILE_SUCCEEDED"

@@ -367,7 +367,16 @@ def test_m08_adapter_and_jwks_cache_defense_in_depth_and_otlp_timeout() -> None:
     with pytest.raises(ValueError):
         JWKSCache(jwks_url="https://169.254.169.254/jwks")
 
-    # Staging build_adapter_registry rejects HTTP Stripe base URL.
+    # Staging build_adapter_registry rejects HTTP Stripe base URL and accepts HTTPS.
+    with pytest.raises(ValueError):
+        build_adapter_registry(
+            _base_settings(
+                app_env="staging",
+                stripe_refund_adapter_enabled=True,
+                stripe_test_api_key=SecretStr(fake_key),
+                stripe_api_base_url="http://api.stripe.com",
+            )
+        )
     staging_reg = build_adapter_registry(
         _base_settings(
             app_env="staging",

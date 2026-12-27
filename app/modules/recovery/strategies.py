@@ -338,3 +338,14 @@ def reconciled_failed_attempt_ids(audit_events: Sequence[AuditEvent]) -> set[str
             if isinstance(raw_id, str) and raw_id.strip():
                 confirmed.add(raw_id.strip())
     return confirmed
+
+
+def reconciled_absent_attempt_ids(audit_events: Sequence[AuditEvent]) -> set[str]:
+    """Return execution attempt IDs explicitly confirmed ABSENT by reconciliation."""
+    confirmed: set[str] = set()
+    for ev in audit_events:
+        if ev.event_type == "execution.reconciliation_absent" and isinstance(ev.event_data, dict):
+            raw_id = ev.event_data.get("reconciled_attempt_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                confirmed.add(raw_id.strip())
+    return confirmed

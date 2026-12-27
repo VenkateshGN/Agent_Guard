@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from urllib.parse import parse_qs
 from uuid import uuid4
 
 import httpx
@@ -131,18 +132,22 @@ def test_execute_success_partial_charge_and_stable_idempotency_key() -> None:
     captured_bodies: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        raw_body = request.content.decode("utf-8")
         captured_headers.append(request.headers["Idempotency-Key"])
-        captured_bodies.append(request.content.decode("utf-8"))
-        return httpx.Response(
-            200,
-            json={
-                "id": "re_3TestRefund12345",
-                "status": "succeeded",
-                "amount": 1500,
-                "currency": "usd",
-                "metadata": {"agentguard_order_id": "ord-1001"},
-            },
-        )
+        captured_bodies.append(raw_body)
+        parsed = parse_qs(raw_body)
+        refund_json: dict[str, object] = {
+            "id": "re_3TestRefund12345",
+            "status": "succeeded",
+            "amount": int(parsed["amount"][0]),
+            "currency": "usd",
+            "metadata": {"agentguard_order_id": "ord-1001"},
+        }
+        if "payment_intent" in parsed:
+            refund_json["payment_intent"] = parsed["payment_intent"][0]
+        if "charge" in parsed:
+            refund_json["charge"] = parsed["charge"][0]
+        return httpx.Response(200, json=refund_json)
 
     adapter = _mock_adapter(handler)
     cmd1 = _cmd(idempotency_key="ag_exec_stable_key_111111111111")

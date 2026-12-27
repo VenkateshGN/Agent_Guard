@@ -55,16 +55,16 @@ SECRET_REDACTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"Basic\s+\S+", re.IGNORECASE),
     re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
     re.compile(
-        r"(?:postgresql(?:\+\w+)?|mysql(?:\+\w+)?|mongodb(?:\+srv)?|amqps?|rediss?)://\S+",
+        r"(?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|mongodb(?:\+srv)?|amqps?|rediss?)://\S+",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(api[_-]?key|reviewer[_-]?key|x-reviewer-key|x-api-key|authorization|"
-        r"password|passwd|secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
-        r"session[_-]?token|claim[_-]?token|idempotency[_-]?key|pepper|credential|"
-        r"cookie|token)"
-        r"(\s*[:=]\s*)"
-        r"(?:\"[^\"]*\"|'[^']*'|[^\s&;,)\]]+)",
+        r"\b([A-Za-z0-9_-]{0,64}(?:api[_-]?key|reviewer[_-]?key|x-reviewer-key|x-api-key|"
+        r"authorization|password|passwd|secret|access[_-]?token|refresh[_-]?token|"
+        r"auth[_-]?token|session[_-]?token|claim[_-]?token|idempotency[_-]?key|"
+        r"pepper|credential|cookie|token))"
+        r"([\"']?\s*[:=]\s*)"
+        r"(?:\"[^\"]*\"|'[^']*'|[^\s&;,)\]}]+)",
         re.IGNORECASE,
     ),
 )
@@ -98,9 +98,11 @@ def redact_value(value: Any, *, key: str | None = None, _depth: int = 0) -> Any:
         return REDACTED
     if isinstance(value, str):
         return redact_string(value)
+    if isinstance(value, bytes):
+        return redact_string(value.decode("utf-8", errors="replace"))
     if isinstance(value, Mapping):
         return {str(k): redact_value(v, key=str(k), _depth=_depth + 1) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [redact_value(item, _depth=_depth + 1) for item in value]
     return value
 

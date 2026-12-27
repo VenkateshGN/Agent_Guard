@@ -398,6 +398,14 @@ class Settings(BaseSettings):
             validated[name] = numeric
         return validated
 
+    @field_validator("otel_exporter_otlp_endpoint", mode="before")
+    @classmethod
+    def normalize_empty_otlp_endpoint(cls, value: object) -> object:
+        """Coerce empty or whitespace-only optional OTLP endpoint strings to None."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("redis_url")
     @classmethod
     def validate_redis_url(cls, value: SecretStr) -> SecretStr:
