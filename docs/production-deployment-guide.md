@@ -29,13 +29,56 @@ docker compose -f docker-compose.prod.yml --env-file C:\secrets\agentguard.prod.
 See `.env.example` for full commented defaults. Required production variables:
 - `APP_ENV=production`
 - `DATABASE_URL`, `API_KEY_PEPPER` (≥ 32 chars)
-- `REDIS_URL` (`rediss://` TLS recommended), `REDIS_PASSWORD`
+- `REDIS_URL` (`rediss://` TLS recommended, without embedded password), `REDIS_PASSWORD` (API env var)
+- `REDIS_ACL_FILE`, `REDIS_PASSWORD_FILE` (external files mounted read-only as Docker Compose secrets into Redis; must match `REDIS_PASSWORD` on the API)
 - `REVIEWER_AUTH_MODE=oidc`, `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL`
 - `METRICS_ENABLED=true`, `METRICS_AUTH_TOKEN` (≥ 32 chars; required when enabled in prod)
 - `CORS_ALLOWED_ORIGINS` (explicit JSON allowlist; wildcard `*` rejected with `CORS_ALLOW_CREDENTIALS=true`)
 - `TRUSTED_PROXY_CIDRS` (defaults in `docker-compose.prod.yml` to the pinned Nginx edge IP `["172.28.0.10/32"]`; wildcard networks `*`, `0.0.0.0/0`, `::/0` are rejected; empty = ignore all forwarding headers). Uvicorn runs with `--no-proxy-headers` so `client_ip_identifier()` receives the real TCP peer and is the single authoritative `X-Forwarded-For` parser; TLS terminates at Nginx and the application does not consume `X-Forwarded-Proto`.
 - `OTEL_ENABLED=true`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SAMPLE_RATIO` (`OTEL_CONSOLE_EXPORTER` rejected in prod)
 - `STRIPE_REFUND_ADAPTER_ENABLED=false` (Test Mode only in MVP; live `sk_live_`/`rk_live_` keys rejected at startup)
+
+## 3b. Redis Secret File Setup & Rotation (PowerShell)
+
+Production `docker-compose.prod.yml` never passes the Redis password on command-line arguments (`--requirepass`) or in the Redis container's environment. Instead, Redis mounts two external files via Compose `secrets:`:
+- `REDIS_ACL_FILE` — Redis 7 ACL file containing only the SHA-256 hash (`user default on #<sha256> ~* &* +@all`).
+- `REDIS_PASSWORD_FILE` — raw password file read by the authenticated `redis-cli` healthcheck via `REDISCLI_AUTH`.
+
+**Critical:** `REDIS_ACL_FILE`, `REDIS_PASSWORD_FILE`, and the API's `REDIS_PASSWORD` env var **must all represent the exact same password**. Never store these files inside the repository.
+
+```powershell
+# 1. Create external secrets directory outside the repository
+New-Item -ItemType Directory -Force -Path C:\secrets | Out-Null
+
+# 2. Generate a strong password (or read it interactively; do not echo or commit it)
+$pw = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+$pwText = [Convert]::ToBase64String($pw)
+
+# 3. Compute UTF-8 SHA-256 hex digest (do NOT double-hash an existing ACL value)
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$hashHex = ([System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($pwText)))).Replace('-', '').ToLowerInvariant()
+$sha.Dispose()
+
+# 4. Write ACL file and raw password file (UTF-8 without BOM, no trailing CRLF)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText('C:\secrets\agentguard-redis.acl', "user default on #$hashHex ~* &* +@all`n", $utf8NoBom)
+[System.IO.File]::WriteAllText('C:\secrets\agentguard-redis.pass', $pwText, $utf8NoBom)
+
+# 5. Restrict file permissions to the current user / service account (Windows)
+icacls C:\secrets\agentguard-redis.acl /inheritance:r /grant:r "$($env:USERNAME):(R)"
+icacls C:\secrets\agentguard-redis.pass /inheritance:r /grant:r "$($env:USERNAME):(R)"
+```
+
+On **Linux hosts**, set ownership so the container's `redis` user (`uid=999`, `gid=1000`, dropped automatically by `redis:7-alpine`'s entrypoint) can read the ACL file without making it world-readable:
+
+```bash
+chown 999:1000 /etc/agentguard/redis.acl && chmod 0400 /etc/agentguard/redis.acl
+chown 999:1000 /etc/agentguard/redis.pass && chmod 0400 /etc/agentguard/redis.pass
+```
+
+Add `REDIS_ACL_FILE`, `REDIS_PASSWORD_FILE`, and matching `REDIS_PASSWORD` to `C:\secrets\agentguard.prod.env`, then deploy with `docker compose -f docker-compose.prod.yml --env-file C:\secrets\agentguard.prod.env up -d --build`.
+
+**Password rotation:** Generate a new password/hash, update `REDIS_ACL_FILE`, `REDIS_PASSWORD_FILE`, and `REDIS_PASSWORD` together, then recreate `redis` and `api` (`up -d --force-recreate redis api`). `app/core/rate_limit/redis_client.py` automatically rebuilds its connection pool when the password fingerprint changes. (During a brief cutover mismatch, fail-closed financial/approval routes return `503` while DB-backed diagnosis/reconciliation stay up.)
 
 ## 4. OIDC Browser Authentication (BFF / PKCE Integration Contract)
 

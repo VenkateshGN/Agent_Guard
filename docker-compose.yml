@@ -29,9 +29,15 @@ services:
       - -c
       - |
         if [ -n "$$REDIS_PASSWORD" ]; then
-          exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+          umask 077
+          pw_hash="$$(printf '%s' "$$REDIS_PASSWORD" | sha256sum | cut -d' ' -f1)"
+          printf 'user default on #%s ~* &* +@all\n' "$$pw_hash" > /tmp/redis.acl
+          if [ "$$(id -u)" = '0' ]; then
+            chown redis:redis /tmp/redis.acl
+          fi
+          exec /usr/local/bin/docker-entrypoint.sh redis-server --appendonly yes --aclfile /tmp/redis.acl
         else
-          exec redis-server --appendonly yes
+          exec /usr/local/bin/docker-entrypoint.sh redis-server --appendonly yes
         fi
     ports:
       - "${REDIS_PORT:-6379}:6379"

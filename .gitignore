@@ -19,6 +19,8 @@ env/
 !.env.example
 *.pem
 *.key
+*.acl
+secrets/
 
 # Testing & linting caches
 .pytest_cache/
