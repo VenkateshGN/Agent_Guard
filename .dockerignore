@@ -14,6 +14,13 @@ docs
 examples
 frontend/node_modules
 frontend/dist
+frontend
+sdk
+integrations
+.github
+README.md
+LICENSE
+*.egg-info
 *.dump
 *.sql
 *.bak

@@ -146,3 +146,72 @@ def test_dev_compose_remains_valid() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_runtime_hardening_and_phase3_hygiene() -> None:
+    import yaml
+
+    cfg = _render_prod_compose()
+    for svc_name in ("postgres", "redis", "api", "worker", "nginx"):
+        sec_opts = cfg["services"][svc_name].get("security_opt", [])
+        assert "no-new-privileges:true" in sec_opts
+
+    for svc_name in ("api", "worker", "nginx"):
+        svc = cfg["services"][svc_name]
+        assert "ALL" in svc.get("cap_drop", [])
+        assert svc.get("read_only") is True
+
+    # PH-12/13: safe optional env vars wired without empty secret strings.
+    api_env = cfg["services"]["api"]["environment"]
+    assert api_env["OTEL_ALLOW_INSECURE_HTTP"] == "false"
+    assert api_env["RATE_LIMIT_DEFAULT_SUBMIT_FAIL_MODE"] == "open"
+    assert "RATE_LIMIT_KEY_SECRET" not in api_env
+
+    # PH-14: modern http2 directive in Nginx (no deprecated listen ... http2).
+    nginx_conf = _NGINX_CONF.read_text(encoding="utf-8")
+    assert re.search(r"^\s*http2\s+on\s*;", nginx_conf, re.MULTILINE) is not None
+    assert "listen 443 ssl http2;" not in nginx_conf
+
+    # PH-17: worker image omits unused alembic files.
+    dockerfile_worker = (_REPO_ROOT / "Dockerfile.worker").read_text(encoding="utf-8")
+    assert "alembic" not in dockerfile_worker
+
+    # PH-18: dev worker builds Dockerfile.worker (no floating uv image tag).
+    dev_cfg = yaml.safe_load(_DEV_COMPOSE.read_text(encoding="utf-8"))
+    dev_worker = dev_cfg["services"]["worker"]
+    assert dev_worker["build"]["dockerfile"] == "Dockerfile.worker"
+    assert "image" not in dev_worker
+
+
+def test_database_config_env_forwarding_defaults_and_overrides() -> None:
+    expected_defaults = {
+        "DATABASE_POOL_SIZE": "5",
+        "DATABASE_MAX_OVERFLOW": "10",
+        "DATABASE_POOL_TIMEOUT": "30",
+        "DATABASE_POOL_RECYCLE_SECONDS": "1800",
+        "DATABASE_CONNECT_TIMEOUT_SECONDS": "5",
+        "DATABASE_STATEMENT_TIMEOUT_MS": "15000",
+        "DATABASE_LOCK_TIMEOUT_MS": "5000",
+        "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS": "30000",
+    }
+    default_cfg = _render_prod_compose()
+    for svc_name in ("api", "worker"):
+        svc_env = default_cfg["services"][svc_name]["environment"]
+        for key, value in expected_defaults.items():
+            assert svc_env[key] == value, f"{svc_name}.{key} default mismatch"
+
+    overrides = {
+        "DATABASE_POOL_SIZE": "12",
+        "DATABASE_MAX_OVERFLOW": "20",
+        "DATABASE_POOL_TIMEOUT": "45",
+        "DATABASE_POOL_RECYCLE_SECONDS": "900",
+        "DATABASE_CONNECT_TIMEOUT_SECONDS": "8",
+        "DATABASE_STATEMENT_TIMEOUT_MS": "25000",
+        "DATABASE_LOCK_TIMEOUT_MS": "7000",
+        "DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS": "60000",
+    }
+    override_cfg = _render_prod_compose(**overrides)
+    for svc_name in ("api", "worker"):
+        svc_env = override_cfg["services"][svc_name]["environment"]
+        for key, value in overrides.items():
+            assert svc_env[key] == value, f"{svc_name}.{key} override mismatch"

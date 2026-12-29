@@ -44,7 +44,7 @@ def main() -> int:
         app_env=settings.app_env,
         service_name=f"{settings.otel_service_name}-worker",
     )
-    configure_telemetry(settings)
+    configure_telemetry(settings, service_name=f"{settings.otel_service_name}-worker")
     if settings.otel_enabled:
         instrument_sqlalchemy_engine(get_engine())
 

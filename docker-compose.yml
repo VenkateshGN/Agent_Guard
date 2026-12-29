@@ -59,7 +59,9 @@ services:
 
   worker:
     profiles: ["worker"]
-    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
     container_name: agentguard-worker
     restart: unless-stopped
     working_dir: /app
@@ -72,7 +74,7 @@ services:
       WORKER_ENABLED: ${WORKER_ENABLED:-true}
       DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-agentguard}:${POSTGRES_PASSWORD:-change_me_local_only}@postgres:5432/${POSTGRES_DB:-agentguard}}
       REDIS_URL: ${WORKER_REDIS_URL:-redis://redis:6379/0}
-    command: ["uv", "run", "--frozen", "python", "-m", "app.workers.main"]
+    command: ["python", "-m", "app.workers.main"]
     depends_on:
       postgres:
         condition: service_healthy

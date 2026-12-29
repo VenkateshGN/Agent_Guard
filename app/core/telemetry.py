@@ -136,7 +136,11 @@ def _build_exporter(settings: Settings) -> SpanExporter | None:
     return None
 
 
-def configure_telemetry(settings: Settings) -> TracerProvider | None:
+def configure_telemetry(
+    settings: Settings,
+    *,
+    service_name: str | None = None,
+) -> TracerProvider | None:
     """Initialize OpenTelemetry TracerProvider idempotently when OTEL_ENABLED=true."""
     global _configured, _provider
     with _lock:
@@ -148,7 +152,7 @@ def configure_telemetry(settings: Settings) -> TracerProvider | None:
         try:
             resource = Resource.create(
                 {
-                    "service.name": settings.otel_service_name,
+                    "service.name": service_name or settings.otel_service_name,
                     "service.version": settings.app_version,
                     "deployment.environment": settings.app_env,
                 }

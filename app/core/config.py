@@ -39,7 +39,12 @@ class Settings(BaseSettings):
     database_pool_size: int = Field(default=5, ge=1, le=100)
     database_max_overflow: int = Field(default=10, ge=0, le=100)
     database_pool_timeout: int = Field(default=30, ge=1, le=120)
+    database_pool_recycle_seconds: int = Field(default=1800, ge=60, le=86_400)
     database_pool_pre_ping: bool = True
+    database_connect_timeout_seconds: int = Field(default=5, ge=1, le=30)
+    database_statement_timeout_ms: int = Field(default=15_000, ge=1_000, le=300_000)
+    database_lock_timeout_ms: int = Field(default=5_000, ge=500, le=60_000)
+    database_idle_in_transaction_timeout_ms: int = Field(default=30_000, ge=5_000, le=300_000)
     database_echo: bool = False
 
     # Redis (distributed rate limiting; supports redis:// and TLS rediss://)
@@ -181,6 +186,15 @@ class Settings(BaseSettings):
     def default_max_auto_approve_risk(self) -> int:
         """Return the highest risk score eligible for auto-approval (below HIGH threshold)."""
         return self.risk_high_threshold - 1
+
+    @model_validator(mode="after")
+    def validate_database_settings(self) -> "Settings":
+        """Ensure lock waits fail before the enclosing statement timeout fires."""
+        if self.database_lock_timeout_ms >= self.database_statement_timeout_ms:
+            raise ValueError(
+                "DATABASE_LOCK_TIMEOUT_MS must be strictly less than DATABASE_STATEMENT_TIMEOUT_MS."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_risk_settings(self) -> "Settings":
