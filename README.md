@@ -160,7 +160,7 @@ Agent_Guard/
 ├── frontend/                # React 18 + TypeScript + Vite dashboard
 ├── integrations/langgraph/  # LangGraph protected-tool integration package
 ├── sdk/python/              # Standalone agentguard-sdk Python package
-├── tests/                   # unit/ (36 files), integration/ (27 files), security/ (18 files)
+├── tests/                   # unit/ (39 files), integration/ (28 files), security/ (21 files)
 ├── Dockerfile.api           # Multi-stage non-root API image
 ├── Dockerfile.worker        # Multi-stage non-root worker image
 ├── docker-compose.yml       # Local PostgreSQL 16, Redis 7, and optional worker profile
@@ -315,8 +315,8 @@ npm run build
 cd ..
 ```
 
-- **Test layout:** `36` unit test files, `27` integration test files, and `18` security test files under `tests/`, plus frontend Vitest suites under `frontend/src/test/`.
-- **Latest verified full backend run (local, `week9-security-hardening`):** `708 passed, 1 skipped` (only the opt-in live Stripe Test Mode test was skipped).
+- **Test layout:** `39` unit test files, `28` integration test files, and `21` security test files under `tests/`, plus frontend Vitest suites under `frontend/src/test/`.
+- **Latest verified full backend run (local, `week10-production-hardening` / `c38acaf`):** `791 passed, 1 skipped, 1 warning` (only the opt-in live Stripe Test Mode test was skipped).
 
 > Passing tests verify implemented contracts and safety invariants in local/test environments; they do not by themselves certify readiness for unsupervised production financial traffic.
 
@@ -345,8 +345,10 @@ cd ..
 | **Week 6** | Implemented & Merged | Python SDK, LangGraph integration, 12 dashboard APIs, React + TypeScript dashboard. |
 | **Week 7** | Implemented & Merged | OIDC/JWT + RBAC, subprocess isolation, `StripeRefundTestAdapter` (Test Mode), Redis rate limiting, durable worker (migration `d7f2a9c4b1e8`), OpenTelemetry/Prometheus, prod Docker docs. |
 | **Week 8** | Implemented & Merged (`f12d11b`) | LangGraph refund agent example, loopback Stripe-compatible provider, Scenarios A / B1 / B2, unified lifecycle timeline, PowerShell demo guide. |
-| **Week 9 (Steps 9A–9H)** | Local Branch (`week9-security-hardening`) | Reproducibility docs, Phases 1–3C security & reliability hardening (`H-01`–`H-04`, `C-01`, `M-01`–`M-10`, `L-02`, `L-04`, `L-06`; `708 passed, 1 skipped`), architecture diagrams, screenshots, demo storyboard package, interview guides, and README/license polish. |
-| **Future / Deferred** | Planned / Deferred | Live production provider adapter, OIDC/BFF dashboard login, multi-tenancy, four-eyes option (`L-03`), DB immutability triggers (`L-01`), DNS-rebinding pinning, and minor hardening (`L-05`, `L-07`, `L-08`, `I-01`). |
+| **Week 9 (Steps 9A–9I)** | Merged via PR #2 | Reproducibility docs, Phases 1–3C security & reliability hardening, architecture diagrams, screenshots, demo storyboard package, interview guides, and README/license polish. |
+| **Week 10 (CI & Hardening)** | PRs #3–#4 Merged; `c38acaf` Local | GitHub Actions CI, `uv:0.12.23` Docker alignment, trusted-proxy Option B (`--no-proxy-headers`), Redis ACL secrets, Compose resilience, PostgreSQL timeouts, worker metrics bounds, runtime hardening (`no-new-privileges`, `cap_drop: ALL`, `read_only`). |
+| **Week 11 (RC1 Acceptance)** | In Review | Clean-checkout reproducibility, 5-service live acceptance, scenario verification, and release documents under `docs/release/` (`791 passed, 1 skipped`). |
+| **Future / Deferred** | Planned / Deferred | Live production provider adapter, OIDC/BFF dashboard login, multi-tenancy, four-eyes option (`L-03`), DB immutability triggers (`L-01`), image digest pinning (`PH-16`), managed backups/PITR (`PH-19`), Redis fail-open review (`PH-20`), DNS/IP pinning (`PH-21`), and minor hardening (`L-05`, `L-07`, `L-08`, `I-01`). |
 
 ---
 
