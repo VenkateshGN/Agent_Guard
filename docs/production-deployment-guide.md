@@ -101,9 +101,20 @@ For production browser sessions, place **`oauth2-proxy`** (or an equivalent main
 
 ## 6. Health, Readiness & Worker Health
 
-- `GET /health` — liveness probe (always `200` if process responds; independent of DB/Redis).
-- `GET /ready` — readiness probe (`200` when PostgreSQL `SELECT 1` succeeds; `503` when DB unavailable). Reports advisory `redis` status without failing readiness during Redis outages so diagnosis/reconciliation remain reachable.
+- `GET /health` — liveness probe (always `200` if process responds; independent of DB/Redis). Kept as `api`'s Docker `HEALTHCHECK` so Nginx waits for Uvicorn to listen (`depends_on: api: condition: service_healthy`) without tying container liveness to transient DB blips.
+- `GET /ready` — readiness probe (`200` when PostgreSQL `SELECT 1` succeeds; `503` when DB unavailable). Reports advisory `redis` status without failing readiness during Redis outages so diagnosis/reconciliation remain reachable. Use `/ready` for external load-balancer traffic routing.
+- **Nginx health:** `deploy/nginx/agentguard.conf` exposes a loopback-only `http://127.0.0.1:8080/nginx-health` endpoint (never published or reachable from other containers) probed by Nginx's container `healthcheck`.
 - **Worker health:** `Dockerfile.worker` executes `python -c "from app.db.session import check_database_connection; ..."` plus structured heartbeat logs and `agentguard_worker_heartbeat_unix_seconds` / `agentguard_worker_jobs_by_status` Prometheus metrics.
+
+### 6b. Graceful Shutdown, Resource Limits & Log Rotation (`docker-compose.prod.yml`)
+
+- **Shutdown grace periods:**
+  - `WORKER_STOP_GRACE_PERIOD` (default `45s`) is an **operational default**, not a guarantee that every in-flight job completes before `SIGKILL`.
+  - **Operator baseline:** `WORKER_STOP_GRACE_PERIOD >= RECONCILIATION_TIMEOUT_SECONDS + 30s`. This is **not** a complete bound for database stalls (no `connect_timeout`/`statement_timeout` yet), blocking DNS delays, or slow-trickle HTTP responses. Any job killed by `SIGKILL` is safely reclaimed by `WORKER_MAINTENANCE` via lease expiry and `claim_generation` fencing (burning 1 attempt).
+  - `API_STOP_GRACE_PERIOD` (default `20s`) allows in-flight requests and teardown hooks to finish cleanly.
+  - The worker's signal handler only records the signal and sets the stop event; shutdown logging occurs afterward in normal execution flow to avoid signal-context logging hazards.
+- **Standalone Compose resource defaults (all env-overridable):** `postgres` (`1g` / `1.0` CPU), `redis` (`256m` / `0.5` CPU), `api` (`512m` / `1.0` CPU), `worker` (`512m` / `1.0` CPU), `nginx` (`128m` / `0.5` CPU) via `*_MEM_LIMIT` and `*_CPUS`.
+- **Log rotation:** All five services use `json-file` with `max-size: ${LOG_MAX_SIZE:-10m}` and `max-file: "${LOG_MAX_FILE:-5}"`.
 
 ## 7. PostgreSQL Backup & Restore Workflow (PowerShell)
 

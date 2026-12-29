@@ -1,10 +1,19 @@
 # Production deployment topology for AgentGuard (no public DB/Redis ports, no hardcoded secrets).
 # Usage: docker compose -f docker-compose.prod.yml --env-file /path/to/prod.env up -d --build
 
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: "${LOG_MAX_FILE:-5}"
+
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    cpus: ${POSTGRES_CPUS:-1.0}
+    logging: *default-logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
@@ -22,6 +31,9 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    cpus: ${REDIS_CPUS:-0.5}
+    logging: *default-logging
     secrets:
       - redis_acl
       - redis_password
@@ -41,6 +53,10 @@ services:
       context: .
       dockerfile: Dockerfile.api
     restart: unless-stopped
+    mem_limit: ${API_MEM_LIMIT:-512m}
+    cpus: ${API_CPUS:-1.0}
+    stop_grace_period: ${API_STOP_GRACE_PERIOD:-20s}
+    logging: *default-logging
     environment:
       APP_ENV: production
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL required}
@@ -75,6 +91,12 @@ services:
       context: .
       dockerfile: Dockerfile.worker
     restart: unless-stopped
+    mem_limit: ${WORKER_MEM_LIMIT:-512m}
+    cpus: ${WORKER_CPUS:-1.0}
+    # Operational default only (not a guarantee every job completes before SIGKILL).
+    # Operator baseline: WORKER_STOP_GRACE_PERIOD >= RECONCILIATION_TIMEOUT_SECONDS + 30s.
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-45s}
+    logging: *default-logging
     environment:
       APP_ENV: production
       REVIEWER_AUTH_MODE: oidc
@@ -99,14 +121,24 @@ services:
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
+    mem_limit: ${NGINX_MEM_LIMIT:-128m}
+    cpus: ${NGINX_CPUS:-0.5}
+    logging: *default-logging
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - ./deploy/nginx/agentguard.conf:/etc/nginx/conf.d/default.conf:ro
       - ${TLS_CERT_DIR:?TLS_CERT_DIR required}:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/nginx-health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     networks:
       edge:
         ipv4_address: ${NGINX_EDGE_IP:-172.28.0.10}
