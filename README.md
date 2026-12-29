@@ -13,7 +13,7 @@
 ![TypeScript 5](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
-Repository: [github.com/VenkateshGN/Agent_Guard](https://github.com/VenkateshGN/Agent_Guard)
+Repository: [github.com/VenkateshGN/Agent_Guard](https://github.com/VenkateshGN/Agent_Guard) · **Status: `RC1-READY` (not `PRODUCTION-READY`)** · **[Quick Start](docs/QUICKSTART.md)** · **[Public Release Plan](docs/release/PUBLIC_RELEASE_PLAN.md)** · **[Demo Script](docs/release/PUBLIC_DEMO_SCRIPT.md)**
 
 ---
 
@@ -347,7 +347,8 @@ cd ..
 | **Week 8** | Implemented & Merged (`f12d11b`) | LangGraph refund agent example, loopback Stripe-compatible provider, Scenarios A / B1 / B2, unified lifecycle timeline, PowerShell demo guide. |
 | **Week 9 (Steps 9A–9I)** | Merged via PR #2 | Reproducibility docs, Phases 1–3C security & reliability hardening, architecture diagrams, screenshots, demo storyboard package, interview guides, and README/license polish. |
 | **Week 10 (CI & Hardening)** | PRs #3–#4 Merged; `c38acaf` Local | GitHub Actions CI, `uv:0.12.23` Docker alignment, trusted-proxy Option B (`--no-proxy-headers`), Redis ACL secrets, Compose resilience, PostgreSQL timeouts, worker metrics bounds, runtime hardening (`no-new-privileges`, `cap_drop: ALL`, `read_only`). |
-| **Week 11 (RC1 Acceptance)** | In Review | Clean-checkout reproducibility, 5-service live acceptance, scenario verification, and release documents under `docs/release/` (`791 passed, 1 skipped`). |
+| **Week 11 (RC1 Acceptance)** | Committed (`94950ce`) | Clean-checkout reproducibility, 5-service live acceptance, scenario verification, and release artifacts under `docs/release/` (`791 passed, 1 skipped`). |
+| **Week 12 (Public Release DX)** | Local Branch (`week12-public-release`) | Public release plan, quick start, 5–8 min demo script, developer architecture maps, runnable `examples/public-release/` scripts, and post-RC1 roadmap. |
 | **Future / Deferred** | Planned / Deferred | Live production provider adapter, OIDC/BFF dashboard login, multi-tenancy, four-eyes option (`L-03`), DB immutability triggers (`L-01`), image digest pinning (`PH-16`), managed backups/PITR (`PH-19`), Redis fail-open review (`PH-20`), DNS/IP pinning (`PH-21`), and minor hardening (`L-05`, `L-07`, `L-08`, `I-01`). |
 
 ---
@@ -355,12 +356,20 @@ cd ..
 ## Documentation Index
 
 ### Canonical Guides
-- [Architecture Documentation Index](docs/architecture/README.md)
+- [Developer Quick Start](docs/QUICKSTART.md)
+- [Architecture Documentation Index](docs/architecture/README.md) ([System Overview](docs/architecture/agentguard-system-overview.md) · [Failure Reconciliation](docs/architecture/failure-reconciliation.md))
 - [Production Deployment Guide](docs/production-deployment-guide.md)
+- [Public-Release SDK Examples](examples/public-release/README.md)
 - [Week 8 End-to-End Demo Guide (Windows PowerShell)](docs/week8-end-to-end-demo-guide.md)
 - [Demo Video Storyboard & Portfolio Package](docs/demo/README.md) *(storyboard/script only; no `.mp4` included)*
 - [Technical Interview Preparation Guide](docs/interview/README.md)
 - [External LangGraph Refund Agent Example](examples/langgraph_refund_agent/README.md)
+
+### Release Artifacts (`v0.1.0-rc.1` Candidate)
+- [Public Release Plan](docs/release/PUBLIC_RELEASE_PLAN.md)
+- [Public Demo Script (5–8 Min)](docs/release/PUBLIC_DEMO_SCRIPT.md)
+- [Post-RC1 Production Roadmap](docs/release/POST_RC1_ROADMAP.md)
+- [RC1 Acceptance Report](docs/release/RC1_ACCEPTANCE_REPORT.md) · [Checklist](docs/release/RC1_DEPLOYMENT_CHECKLIST.md) · [Known Limitations](docs/release/RC1_KNOWN_LIMITATIONS.md) · [Test Evidence](docs/release/RC1_TEST_EVIDENCE.md)
 
 ### Historical Design & Milestone Notes
 - [Week 8 End-to-End Demo Architecture](docs/week8-end-to-end-demo-architecture.md)

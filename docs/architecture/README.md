@@ -1,13 +1,15 @@
 # AgentGuard Architecture Documentation
 
-This directory documents the **actual implemented architecture** of AgentGuard (as of Week 9, Phase 3C — `week9-security-hardening`, commit `225db16`). Every diagram reflects real modules, enums, middleware, Compose services, and trust boundaries in the repository.
+This directory documents the **actual implemented architecture** of AgentGuard (updated for Week 12 RC1 — base `94950ce`). Every diagram reflects real modules, enums, middleware, Compose services, and trust boundaries in the repository.
 
 ## Document Index
 
 | Document | Primary Diagram | What It Covers |
 | --- | --- | --- |
+| [agentguard-system-overview.md](agentguard-system-overview.md) | Developer System Map (`flowchart`) | Concise end-to-end overview, PostgreSQL vs. Redis responsibilities, and implemented vs. planned capabilities. |
 | [system-architecture.md](system-architecture.md) | High-Level System Architecture (`flowchart`) | External agents, SDK/LangGraph, FastAPI modular monolith, governance engines, isolated execution, background worker, PostgreSQL/Redis, dashboard, observability, and sync vs. async separation. |
 | [action-lifecycle.md](action-lifecycle.md) | Action Lifecycle (`sequenceDiagram`) | End-to-end flow from agent submission through safety/policy/risk, approval, execution, verification, diagnosis, recovery, background reconciliation, and audit/dashboard visibility (happy path + ambiguous timeout path). |
+| [failure-reconciliation.md](failure-reconciliation.md) | Failure Reconciliation Flow (`flowchart`) | `UNKNOWN` handling, `FailureDiagnosisService`, authoritative `ABSENT` vs. `INDETERMINATE`, and worker lease/fencing guarantees. |
 | [execution-and-recovery.md](execution-and-recovery.md) | Execution, Attempt & Recovery State Diagrams (`stateDiagram-v2`) | Actual states and transitions for `ExecutionState`, `ExecutionAttemptStatus`, `RecoveryDecisionStatus`, and `BackgroundJobStatus`, plus adapter capability differences. |
 | [security-architecture.md](security-architecture.md) | Security Controls & Trust Boundaries (`flowchart`) | Agent HMAC keys, reviewer auth modes, OIDC/JWT + JWKS checks, RBAC, policy engine, Redis rate limiting, body limits, outbound URL validation, secret redaction, and dev/test vs. production differences. |
 | [deployment-architecture.md](deployment-architecture.md) | Production Deployment Topology (`flowchart`) | Actual `docker-compose.prod.yml` services, `edge` vs. `internal` Docker networks, Nginx reverse proxy, volumes, health/readiness/metrics endpoints, external dependencies, and contrast with dev `docker-compose.yml`. |
