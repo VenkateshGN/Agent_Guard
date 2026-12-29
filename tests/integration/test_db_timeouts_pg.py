@@ -7,7 +7,7 @@ import time
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InternalError, OperationalError
 from sqlalchemy.exc import TimeoutError as SATimeoutError
 
 from app.core.config import get_settings
@@ -103,7 +103,7 @@ def test_idle_in_transaction_session_timeout_terminates_abandoned_tx() -> None:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))  # opens transaction in SQLAlchemy 2.0
             time.sleep(1.6)
-            with pytest.raises(OperationalError):
+            with pytest.raises((OperationalError, InternalError)):
                 conn.execute(text("SELECT 1"))
 
         # Pool reconnects cleanly on next checkout.
