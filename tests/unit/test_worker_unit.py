@@ -234,3 +234,116 @@ def test_worker_runner_disabled_and_db_outage_recovery() -> None:
     runner.run_forever(max_cycles=2)
     assert calls["n"] == 2
     assert runner.health.snapshot()["status"] == "stopped"
+
+
+def test_signal_handler_requests_stop_without_logging_and_logs_later() -> None:
+    import signal as signal_mod
+    from unittest.mock import patch
+
+    import app.workers.main as worker_main
+
+    fake_runner = MagicMock(spec=WorkerRunner)
+    fake_runner.worker_id = "worker-sig-test"
+    recorded: list[int] = []
+    handler = worker_main._make_shutdown_handler(fake_runner, recorded)
+
+    with patch.object(worker_main.logger, "info") as mock_info:
+        handler(signal_mod.SIGTERM, None)  # type: ignore[operator]
+        mock_info.assert_not_called()
+        assert recorded == [signal_mod.SIGTERM]
+        fake_runner.request_stop.assert_called_once()
+
+    # Verify main() registers the signal-safe handler and logs the signal in normal flow.
+    captured_handlers: dict[int, object] = {}
+
+    def _fake_register(sig, handler_fn):
+        captured_handlers[sig] = handler_fn
+
+    def _trigger_sig_then_return() -> None:
+        handler_fn = captured_handlers[signal_mod.SIGTERM]
+        handler_fn(signal_mod.SIGTERM, None)  # type: ignore[operator]
+
+    fake_runner.run_forever.side_effect = _trigger_sig_then_return
+    fake_runner.request_stop.reset_mock()
+
+    with (
+        patch.object(
+            worker_main, "get_settings", return_value=_settings(worker_metrics_enabled=False)
+        ),
+        patch.object(worker_main, "configure_logging"),
+        patch.object(worker_main, "configure_telemetry"),
+        patch.object(worker_main, "get_session_factory", return_value=MagicMock()),
+        patch.object(worker_main, "WorkerRunner", return_value=fake_runner),
+        patch.object(worker_main, "shutdown_telemetry"),
+        patch.object(worker_main, "reset_redis_client"),
+        patch.object(worker_main, "dispose_engine"),
+        patch.object(worker_main.signal, "signal", side_effect=_fake_register),
+        patch.object(worker_main.logger, "info") as mock_info,
+    ):
+        assert worker_main.main() == 0
+
+    fake_runner.request_stop.assert_called_once()
+    assert any("Received shutdown signal" in str(call.args[0]) for call in mock_info.call_args_list)
+
+
+def test_worker_runner_drains_in_flight_job_and_stops_claiming_on_stop() -> None:
+    import threading
+
+    job_started = threading.Event()
+    allow_finish = threading.Event()
+    completed_jobs: list[str] = []
+    claim_calls = {"n": 0}
+
+    session_factory = MagicMock()
+    session_ctx = MagicMock()
+    session_factory.return_value.__enter__.return_value = session_ctx
+    session_factory.return_value.__exit__.return_value = False
+
+    scheduler = MagicMock()
+    scheduler.schedule_due_jobs.return_value = {}
+
+    job = _claimed_job()
+    job_repo = MagicMock(spec=BackgroundJobRepository)
+
+    def _claim_once(*_args, **_kwargs):
+        claim_calls["n"] += 1
+        return [job] if claim_calls["n"] == 1 else []
+
+    job_repo.claim_due_jobs.side_effect = _claim_once
+    job_repo.get_status_counts.return_value = {}
+
+    processor = MagicMock(spec=JobProcessor)
+
+    def _slow_process(claimed: ClaimedJob) -> str:
+        job_started.set()
+        assert allow_finish.wait(timeout=5.0)
+        completed_jobs.append(str(claimed.id))
+        return "completed"
+
+    processor.process.side_effect = _slow_process
+
+    runner = WorkerRunner(
+        settings=_settings(worker_poll_interval_seconds=0.1, worker_max_concurrency=2),
+        session_factory=session_factory,
+        job_repo=job_repo,
+        scheduler=scheduler,
+        processor=processor,
+    )
+
+    loop_thread = threading.Thread(target=runner.run_forever, daemon=True)
+    loop_thread.start()
+    assert job_started.wait(timeout=5.0)
+
+    # Request stop while the job is actively in flight.
+    runner.request_stop()
+    # Runner must wait for the in-flight job rather than exiting immediately.
+    loop_thread.join(timeout=0.3)
+    assert loop_thread.is_alive()
+
+    # Release the in-flight job and verify clean drain with no additional claims.
+    allow_finish.set()
+    loop_thread.join(timeout=5.0)
+    assert not loop_thread.is_alive()
+    assert completed_jobs == [str(job.id)]
+    assert claim_calls["n"] == 1
+    assert runner.health.snapshot()["status"] == "stopped"

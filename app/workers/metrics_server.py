@@ -7,6 +7,7 @@ CollectorRegistry across separate processes).
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,47 @@ from app.core.logging import get_logger
 from app.core.metrics import render_metrics
 
 logger = get_logger(__name__)
+
+
+class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with daemon threads, reuse_address, and bounded concurrency."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_class: type[BaseHTTPRequestHandler],
+        *,
+        max_concurrent_requests: int = 8,
+    ) -> None:
+        self._semaphore = threading.BoundedSemaphore(max_concurrent_requests)
+        super().__init__(server_address, handler_class)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._semaphore.acquire(blocking=False):
+            with contextlib.suppress(OSError):
+                request.settimeout(1.0)
+            with contextlib.suppress(OSError):
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Length: 0\r\n"
+                    b"Connection: close\r\n\r\n"
+                )
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._semaphore.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._semaphore.release()
 
 
 class WorkerMetricsServer:
@@ -26,13 +68,21 @@ class WorkerMetricsServer:
         host: str,
         port: int,
         auth_token: str | None,
+        socket_timeout_seconds: float = 5.0,
+        max_concurrent_requests: int = 8,
     ) -> None:
         if auth_token is None or not auth_token.strip():
             raise ValueError("METRICS_AUTH_TOKEN is required to start WorkerMetricsServer.")
+        if socket_timeout_seconds <= 0:
+            raise ValueError("socket_timeout_seconds must be > 0.")
+        if max_concurrent_requests < 1:
+            raise ValueError("max_concurrent_requests must be >= 1.")
         self._host = host
         self._port = port
         self._expected_token: bytes | None = auth_token.encode("utf-8")
-        self._server: ThreadingHTTPServer | None = None
+        self._socket_timeout_seconds = socket_timeout_seconds
+        self._max_concurrent_requests = max_concurrent_requests
+        self._server: _BoundedThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
     @property
@@ -45,6 +95,8 @@ class WorkerMetricsServer:
         server_ref = self
 
         class _Handler(BaseHTTPRequestHandler):
+            timeout = server_ref._socket_timeout_seconds
+
             def do_GET(self) -> None:  # noqa: N802
                 path = self.path.split("?", 1)[0]
                 if path != "/metrics":
@@ -84,7 +136,11 @@ class WorkerMetricsServer:
         return _Handler
 
     def start(self) -> None:
-        self._server = ThreadingHTTPServer((self._host, self._port), self._make_handler())
+        self._server = _BoundedThreadingHTTPServer(
+            (self._host, self._port),
+            self._make_handler(),
+            max_concurrent_requests=self._max_concurrent_requests,
+        )
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             name="ag-worker-metrics",
@@ -97,10 +153,12 @@ class WorkerMetricsServer:
         )
 
     def stop(self) -> None:
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-        if self._thread is not None:
-            self._thread.join(timeout=3.0)
-            self._thread = None
+        server = self._server
+        thread = self._thread
+        self._server = None
+        self._thread = None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=3.0)

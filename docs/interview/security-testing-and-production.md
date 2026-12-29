@@ -82,7 +82,7 @@ Source-verified interview reference for **AgentGuard** (`week9-security-hardenin
 
 ## F. Production Engineering
 
-- **Docker images (`Dockerfile.api`, `Dockerfile.worker`):** Multi-stage builds, pinned `python:3.12.10-slim-bookworm` + `uv:0.6.6`, `uv sync --frozen --no-dev --no-install-project`, non-root `agentguard` (`UID/GID 10001`), `STOPSIGNAL SIGTERM` on worker, and built-in `HEALTHCHECK`s.
+- **Docker images (`Dockerfile.api`, `Dockerfile.worker`):** Multi-stage builds, pinned `python:3.12.10-slim-bookworm` + `uv:0.12.23`, `uv sync --frozen --no-dev --no-install-project`, non-root `agentguard` (`UID/GID 10001`), `STOPSIGNAL SIGTERM` on worker, and built-in `HEALTHCHECK`s.
 - **Production Compose (`docker-compose.prod.yml`):** 5 services (`postgres`, `redis`, `api`, `worker`, `nginx`). `postgres`, `redis`, and `worker` sit strictly on `internal: true` (no published DB/Redis ports, no outbound internet on `worker`). `api` bridges `edge` and `internal`.
 - **Nginx edge (`deploy/nginx/agentguard.conf`):** TLS 1.2/1.3 termination, HTTP→HTTPS redirect, CSP header, `client_max_body_size 1m`, blocks public `/metrics` (`403`), rewrites `X-Forwarded-For` to `$remote_addr`.
 - **Observability & probes:**

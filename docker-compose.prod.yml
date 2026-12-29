@@ -1,10 +1,21 @@
 # Production deployment topology for AgentGuard (no public DB/Redis ports, no hardcoded secrets).
 # Usage: docker compose -f docker-compose.prod.yml --env-file /path/to/prod.env up -d --build
 
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: "${LOG_MAX_FILE:-5}"
+
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    cpus: ${POSTGRES_CPUS:-1.0}
+    logging: *default-logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
@@ -22,13 +33,19 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
-    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$${REDIS_PASSWORD}\""]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    cpus: ${REDIS_CPUS:-0.5}
+    logging: *default-logging
+    secrets:
+      - redis_acl
+      - redis_password
+    command: ["redis-server", "--appendonly", "yes", "--aclfile", "/run/secrets/redis_acl"]
     volumes:
       - agentguard_redis_prod:/data
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(tr -d '\\r\\n' < /run/secrets/redis_password)\" redis-cli ping"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -40,12 +57,34 @@ services:
       context: .
       dockerfile: Dockerfile.api
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: ${API_MEM_LIMIT:-512m}
+    cpus: ${API_CPUS:-1.0}
+    stop_grace_period: ${API_STOP_GRACE_PERIOD:-20s}
+    logging: *default-logging
     environment:
       APP_ENV: production
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL required}
+      DATABASE_POOL_SIZE: "${DATABASE_POOL_SIZE:-5}"
+      DATABASE_MAX_OVERFLOW: "${DATABASE_MAX_OVERFLOW:-10}"
+      DATABASE_POOL_TIMEOUT: "${DATABASE_POOL_TIMEOUT:-30}"
+      DATABASE_POOL_RECYCLE_SECONDS: "${DATABASE_POOL_RECYCLE_SECONDS:-1800}"
+      DATABASE_CONNECT_TIMEOUT_SECONDS: "${DATABASE_CONNECT_TIMEOUT_SECONDS:-5}"
+      DATABASE_STATEMENT_TIMEOUT_MS: "${DATABASE_STATEMENT_TIMEOUT_MS:-15000}"
+      DATABASE_LOCK_TIMEOUT_MS: "${DATABASE_LOCK_TIMEOUT_MS:-5000}"
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: "${DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS:-30000}"
       API_KEY_PEPPER: ${API_KEY_PEPPER:?API_KEY_PEPPER required}
+      # Canonical contract: keep REDIS_URL free of embedded password (use redis://redis:6379/0
+      # or rediss://... for TLS) and supply REDIS_PASSWORD matching the Redis ACL/password secrets.
       REDIS_URL: ${REDIS_URL:?REDIS_URL required}
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD required}
+      RATE_LIMIT_DEFAULT_SUBMIT_FAIL_MODE: ${RATE_LIMIT_DEFAULT_SUBMIT_FAIL_MODE:-open}
       REVIEWER_AUTH_MODE: oidc
       OIDC_ISSUER: ${OIDC_ISSUER:?OIDC_ISSUER required}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:?OIDC_AUDIENCE required}
@@ -54,8 +93,14 @@ services:
       METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:?METRICS_AUTH_TOKEN required}
       OTEL_ENABLED: ${OTEL_ENABLED:-false}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_ALLOW_INSECURE_HTTP: ${OTEL_ALLOW_INSECURE_HTTP:-false}
+      OTEL_SAMPLE_RATIO: ${OTEL_SAMPLE_RATIO:-0.1}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-[]}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-[]}
+      # Trusted reverse-proxy boundary: default strictly to the pinned Nginx edge IP (/32).
+      # Uvicorn runs with --no-proxy-headers so client_ip_identifier() is the single authoritative
+      # X-Forwarded-For parser against the real TCP peer. TLS terminates at Nginx; the app does
+      # not consume X-Forwarded-Proto. Never use '*', '0.0.0.0/0', or '::/0'. Keep port 8000 unpublished.
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-["${NGINX_EDGE_IP:-172.28.0.10}/32"]}
     depends_on:
       postgres:
         condition: service_healthy
@@ -70,6 +115,19 @@ services:
       context: .
       dockerfile: Dockerfile.worker
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: ${WORKER_MEM_LIMIT:-512m}
+    cpus: ${WORKER_CPUS:-1.0}
+    # Operational default only (not a guarantee every job completes before SIGKILL).
+    # Operator baseline: WORKER_STOP_GRACE_PERIOD >= RECONCILIATION_TIMEOUT_SECONDS + 30s.
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-45s}
+    logging: *default-logging
     environment:
       APP_ENV: production
       REVIEWER_AUTH_MODE: oidc
@@ -82,9 +140,19 @@ services:
       WORKER_METRICS_PORT: 9101
       METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:?METRICS_AUTH_TOKEN required}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL required}
+      DATABASE_POOL_SIZE: "${DATABASE_POOL_SIZE:-5}"
+      DATABASE_MAX_OVERFLOW: "${DATABASE_MAX_OVERFLOW:-10}"
+      DATABASE_POOL_TIMEOUT: "${DATABASE_POOL_TIMEOUT:-30}"
+      DATABASE_POOL_RECYCLE_SECONDS: "${DATABASE_POOL_RECYCLE_SECONDS:-1800}"
+      DATABASE_CONNECT_TIMEOUT_SECONDS: "${DATABASE_CONNECT_TIMEOUT_SECONDS:-5}"
+      DATABASE_STATEMENT_TIMEOUT_MS: "${DATABASE_STATEMENT_TIMEOUT_MS:-15000}"
+      DATABASE_LOCK_TIMEOUT_MS: "${DATABASE_LOCK_TIMEOUT_MS:-5000}"
+      DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: "${DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS:-30000}"
       API_KEY_PEPPER: ${API_KEY_PEPPER:?API_KEY_PEPPER required}
       OTEL_ENABLED: ${OTEL_ENABLED:-false}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_ALLOW_INSECURE_HTTP: ${OTEL_ALLOW_INSECURE_HTTP:-false}
+      OTEL_SAMPLE_RATIO: ${OTEL_SAMPLE_RATIO:-0.1}
     depends_on:
       postgres:
         condition: service_healthy
@@ -94,22 +162,56 @@ services:
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    mem_limit: ${NGINX_MEM_LIMIT:-128m}
+    cpus: ${NGINX_CPUS:-0.5}
+    logging: *default-logging
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - ./deploy/nginx/agentguard.conf:/etc/nginx/conf.d/default.conf:ro
       - ${TLS_CERT_DIR:?TLS_CERT_DIR required}:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/nginx-health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     networks:
-      - edge
+      edge:
+        ipv4_address: ${NGINX_EDGE_IP:-172.28.0.10}
 
 volumes:
   agentguard_pg_prod:
   agentguard_redis_prod:
 
+secrets:
+  redis_acl:
+    file: ${REDIS_ACL_FILE:?REDIS_ACL_FILE required}
+  redis_password:
+    file: ${REDIS_PASSWORD_FILE:?REDIS_PASSWORD_FILE required}
+
 networks:
   internal:
     internal: true
   edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_NETWORK_SUBNET:-172.28.0.0/24}

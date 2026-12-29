@@ -95,6 +95,8 @@ jobs:
           POSTGRES_PASSWORD: ci_placeholder_password_not_real
           POSTGRES_DB: agentguard
           REDIS_PASSWORD: ci_placeholder_redis_password_not_real
+          REDIS_ACL_FILE: /tmp/ci-placeholder-redis.acl
+          REDIS_PASSWORD_FILE: /tmp/ci-placeholder-redis.pass
           DATABASE_URL: postgresql+psycopg://ci_placeholder_user:ci_placeholder_password_not_real@postgres:5432/agentguard
           API_KEY_PEPPER: ci-placeholder-pepper-not-real-minimum-32-chars
           REDIS_URL: redis://:ci_placeholder_redis_password_not_real@redis:6379/0
